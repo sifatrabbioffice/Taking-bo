@@ -52,7 +52,7 @@ jobs:
           renderer/rendering_method="gl_compatibility"
           renderer/rendering_method.mobile="gl_compatibility"
           textures/vram_compression/import_etc2_astc=true
-          anti_aliasing/quality/msaa_2d=2
+          anti_aliasing/quality/msaa_3d=2
           EOF
 
           cat > game/main.tscn <<'EOF'
@@ -60,7 +60,7 @@ jobs:
 
           [ext_resource type="Script" path="res://main.gd" id="1"]
 
-          [node name="Main" type="Node2D"]
+          [node name="Main" type="Node3D"]
           script = ExtResource("1")
           EOF
 
@@ -98,214 +98,333 @@ jobs:
       - name: Create game script
         run: |
           cat > game/main.gd <<'EOF'
-          extends Node2D
+          extends Node3D
 
-          const BONE = Color(0.94, 0.91, 0.82)
-          const EDGE = Color(0.45, 0.40, 0.32)
-          const DARK = Color(0.07, 0.08, 0.12)
-
-          var parts = []
-          var ids = {}
-          var yaw = 0.0
-          var s = 1.0
-          var center = Vector2.ZERO
-          var btn_pos = Vector2.ZERO
+          var joints = []
+          var J = {}
+          var rig: Node3D
+          var cam: Camera3D
+          var bone: StandardMaterial3D
+          var dark: StandardMaterial3D
+          var white: StandardMaterial3D
+          var iris: StandardMaterial3D
+          var title: Label
+          var button: Label
+          var sound: AudioStreamPlayer
           var btn_finger = -1
           var last_hit = {}
-          var fx = []
-          var label_text = "Tap or slap the skeleton!"
-          var sound: AudioStreamPlayer
+          var shake = 0.0
+
+          func mat(c: Color, rough = 0.6) -> StandardMaterial3D:
+              var m = StandardMaterial3D.new()
+              m.albedo_color = c
+              m.roughness = rough
+              m.cull_mode = BaseMaterial3D.CULL_DISABLED
+              return m
+
+          # name, parent, rest position, stiffness, damping, strength
+          func joint(n, parent, pos: Vector3, k = 90.0, d = 6.0, power = 5.0):
+              var node = Node3D.new()
+              var p = J.get(parent)
+              if p == null:
+                  rig.add_child(node)
+                  node.position = pos
+              else:
+                  p.node.add_child(node)
+                  node.position = pos - p.rest
+              var j = {"name": n, "parent": p, "node": node, "rest": pos, "home": node.position, "k": k, "d": d,
+                  "power": power, "a": Vector3.ZERO, "av": Vector3.ZERO, "off": Vector3.ZERO, "voff": Vector3.ZERO, "hits": []}
+              joints.append(j)
+              J[n] = j
+
+          func ball(n, pos: Vector3, size: Vector3, m = null, turn = Vector3.ZERO):
+              var j = J[n]
+              var mesh = SphereMesh.new()
+              mesh.radius = 1.0
+              mesh.height = 2.0
+              var mi = MeshInstance3D.new()
+              mi.mesh = mesh
+              mi.material_override = bone if m == null else m
+              j.node.add_child(mi)
+              mi.transform = Transform3D(Basis.from_euler(turn) * Basis.from_scale(size), pos - j.rest)
+              j.hits.append([pos - j.rest, max(size.x, size.y)])
+
+          func tube(n, pts: Array, radii: Array):
+              var j = J[n]
+              var st = SurfaceTool.new()
+              st.begin(Mesh.PRIMITIVE_TRIANGLES)
+              var sides = 10
+              for i in pts.size():
+                  var t: Vector3 = (pts[min(i + 1, pts.size() - 1)] - pts[max(i - 1, 0)]).normalized()
+                  var u = t.cross(Vector3.UP if abs(t.y) < 0.9 else Vector3.RIGHT).normalized()
+                  var w = t.cross(u)
+                  for s in sides:
+                      var nrm: Vector3 = u * cos(s * TAU / sides) + w * sin(s * TAU / sides)
+                      st.set_normal(nrm)
+                      st.add_vertex(pts[i] - j.rest + nrm * radii[i])
+              for i in pts.size() - 1:
+                  for s in sides:
+                      var a = i * sides + s
+                      var b = i * sides + (s + 1) % sides
+                      for x in [a, b, a + sides, b, b + sides, a + sides]:
+                          st.add_index(x)
+                  for q in 4:
+                      j.hits.append([pts[i].lerp(pts[i + 1], q / 3.0) - j.rest, max(radii[i], 0.012)])
+              var mi = MeshInstance3D.new()
+              mi.mesh = st.commit()
+              mi.material_override = bone
+              j.node.add_child(mi)
+              for e in [0, pts.size() - 1]:
+                  ball(n, pts[e], Vector3.ONE * radii[e])
+
+          func long_bone(n, a: Vector3, b: Vector3, end_r: float, mid_r: float):
+              tube(n, [a, a.lerp(b, 0.1), a.lerp(b, 0.3), a.lerp(b, 0.7), a.lerp(b, 0.9), b],
+                  [end_r, end_r * 0.75, mid_r, mid_r, end_r * 0.7, end_r * 0.9])
 
           func v(x, y, z = 0.0) -> Vector3:
               return Vector3(x, y, z)
 
-          func add_part(n, parent, pivot, lines = [], balls = []):
-              ids[n] = parts.size()
-              parts.append({"name": n, "parent": ids.get(parent, -1), "pivot": pivot,
-                  "lines": lines, "balls": balls, "a": 0.0, "av": 0.0,
-                  "off": Vector2.ZERO, "voff": Vector2.ZERO, "xf": Transform2D()})
-
           func build_body():
-              add_part("Hip", "", v(0, 0), [
-                  [v(-15, 15, -10), v(-70, -30), v(-60, 30), v(-20, 45, 15), v(0, 30, 20), v(20, 45, 15), v(60, 30), v(70, -30), v(15, 15, -10)]])
-              var spine = []
-              for i in 12:
-                  spine.append([v(0, -15 - i * 20, -35), v(0, -27 - i * 20, -35)])
-              add_part("Back / Spine", "Hip", v(0, -5), spine)
-              var ribs = [[v(0, -240, 35), v(0, -140, 40)],
-                  [v(-95, -265), v(-20, -250, 35), v(0, -250, 40), v(20, -250, 35), v(95, -265)]]
-              for i in 5:
-                  var y = -232 + i * 27
-                  var w = 68 + sin((i + 1) * 0.6) * 14
-                  for side in [-1, 1]:
-                      ribs.append([v(0, y - 8, -35), v(side * w * 0.8, y - 4, -25), v(side * w, y + 8), v(side * w * 0.65, y + 20, 30), v(0, y + 8, 40)])
-              add_part("Chest", "Back / Spine", v(0, -110), ribs)
-              add_part("Head", "Chest", v(0, -275), [[v(0, -262, -20), v(0, -300, -10)]],
-                  [[v(0, -375), 68.0, BONE], [v(0, -335, 20), 42.0, BONE],
-                   [v(-26, -370, 62), 19.0, DARK], [v(26, -370, 62), 19.0, DARK], [v(0, -340, 68), 8.0, DARK]])
-              add_part("Jaw", "Head", v(0, -335), [
-                  [v(-42, -325, 10), v(-32, -293, 45), v(0, -283, 55), v(32, -293, 45), v(42, -325, 10)],
-                  [v(-25, -310, 58), v(25, -310, 58)]])
-              for side in [-1, 1]:
-                  var t = "Left " if side < 0 else "Right "
-                  var x = float(side)
-                  add_part(t + "upper arm", "Chest", v(x * 105, -250), [[v(x * 105, -250), v(x * 135, -100)]])
-                  add_part(t + "elbow / forearm", t + "upper arm", v(x * 135, -100), [
-                      [v(x * 130, -95), v(x * 150, 40)], [v(x * 143, -95), v(x * 166, 38)]])
-                  var fingers = []
-                  for f in 4:
-                      var fx0 = x * (145 + f * 10)
-                      fingers.append([v(x * 158, 50), v(fx0, 75), v(fx0 + x * f * 2, 115 - abs(f - 1.5) * 8)])
-                  fingers.append([v(x * 150, 48), v(x * 130, 70), v(x * 126, 92)])
-                  add_part(t + "hand", t + "elbow / forearm", v(x * 158, 45), fingers)
-                  add_part(t + "thigh", "Hip", v(x * 48, 25), [[v(x * 48, 25), v(x * 58, 220)]])
-                  add_part(t + "knee / shin", t + "thigh", v(x * 58, 230), [
-                      [v(x * 55, 242), v(x * 60, 415)], [v(x * 70, 248), v(x * 73, 410)]],
-                      [[v(x * 58, 228, 22), 17.0, BONE]])
-                  var toes = []
-                  for f in 4:
-                      toes.append([v(x * 62, 425), v(x * (52 + f * 15), 458, 40)])
-                  add_part(t + "foot", t + "knee / shin", v(x * 62, 420), toes)
+              joint("Hip", "", v(0, 0.95, 0), 140.0, 9.0, 1.5)
+              ball("Hip", v(0, 0.94, -0.06), v(0.045, 0.07, 0.03))
+              for s in [-1.0, 1.0]:
+                  ball("Hip", v(s * 0.09, 0.99, -0.02), v(0.075, 0.085, 0.022), null, v(0, s * 0.6, -s * 0.4))
+                  tube("Hip", [v(s * 0.02, 0.97, -0.07), v(s * 0.13, 1.06, -0.03), v(s * 0.14, 0.96, 0.02), v(s * 0.09, 0.9, 0.03), v(s * 0.01, 0.89, 0.06)], [0.018, 0.015, 0.022, 0.016, 0.013])
+                  tube("Hip", [v(s * 0.09, 0.9, 0.02), v(s * 0.06, 0.84, -0.02), v(s * 0.015, 0.88, 0.05)], [0.016, 0.013, 0.01])
+              var prev = "Hip"
+              for seg in [["Lower back", 0, 5], ["Upper back", 5, 17], ["Neck", 17, 24]]:
+                  var n = seg[0]
+                  joint(n, prev, v(0, 0.99 + seg[1] * 0.024, -0.05), 160.0, 9.0, 2.5)
+                  for i in range(seg[1], seg[2]):
+                      var y = 1.0 + i * 0.024
+                      var r = 0.028 - i * 0.0005
+                      ball(n, v(0, y, -0.05), v(r, 0.01, r * 0.85))
+                      tube(n, [v(0, y, -0.065), v(0, y - 0.012, -0.105)], [0.008, 0.005])
+                      tube(n, [v(-r - 0.012, y, -0.065), v(r + 0.012, y, -0.065)], [0.006, 0.006])
+                  prev = n
+              for i in 10:
+                  var y = 1.43 - i * 0.027
+                  var w = 0.08 + sin(min(i + 1.0, 8.0) / 9.0 * PI * 0.8) * 0.065
+                  for s in [-1.0, 1.0]:
+                      var front = v(s * 0.018, y - 0.055, 0.085) if i < 7 else v(s * w * 0.65, y - 0.085, 0.07)
+                      tube("Upper back", [v(s * 0.025, y, -0.065), v(s * w * 0.8, y - 0.012, -0.07), v(s * w, y - 0.04, 0.0), v(s * w * 0.75, y - 0.06, 0.065), front], [0.007, 0.007, 0.007, 0.006, 0.005])
+              tube("Upper back", [v(0, 1.39, 0.08), v(0, 1.3, 0.095), v(0, 1.2, 0.09)], [0.022, 0.016, 0.008])
+              joint("Head", "Neck", v(0, 1.55, -0.04), 70.0, 5.0, 6.0)
+              ball("Head", v(0, 1.67, -0.015), v(0.085, 0.092, 0.1))
+              ball("Head", v(0, 1.665, 0.035), v(0.076, 0.062, 0.052))
+              ball("Head", v(0, 1.595, 0.055), v(0.042, 0.038, 0.035))
+              for s in [-1.0, 1.0]:
+                  ball("Head", v(s * 0.033, 1.642, 0.078), v(0.024, 0.021, 0.012), dark)
+                  tube("Head", [v(s * 0.05, 1.62, 0.065), v(s * 0.075, 1.615, 0.03), v(s * 0.075, 1.615, -0.02)], [0.012, 0.008, 0.008])
+                  var e = "Left eye" if s < 0 else "Right eye"
+                  joint(e, "Head", v(s * 0.033, 1.642, 0.078), 60.0, 2.5, 9.0)
+                  ball(e, v(s * 0.033, 1.642, 0.083), Vector3.ONE * 0.015, white)
+                  ball(e, v(s * 0.033, 1.642, 0.097), v(0.007, 0.007, 0.003), iris)
+              joint("Nose", "Head", v(0, 1.632, 0.085), 80.0, 2.5, 10.0)
+              ball("Head", v(0, 1.608, 0.086), v(0.012, 0.017, 0.006), dark)
+              tube("Nose", [v(0, 1.632, 0.088), v(0, 1.612, 0.105)], [0.008, 0.006])
+              joint("Jaw", "Head", v(0, 1.61, 0.0), 80.0, 4.0, 6.0)
+              for s in [-1.0, 1.0]:
+                  tube("Jaw", [v(s * 0.062, 1.605, 0.0), v(s * 0.056, 1.548, 0.01), v(s * 0.035, 1.535, 0.06), v(0, 1.532, 0.082)], [0.009, 0.012, 0.012, 0.014])
+              for i in range(-5, 6):
+                  var x = i * 0.0075
+                  var z = 0.089 - i * i * 0.0009
+                  ball("Head", v(x, 1.569, z), v(0.0036, 0.009, 0.004), white)
+                  ball("Jaw", v(x, 1.551, z - 0.003), v(0.0034, 0.008, 0.004), white)
+              for s in [-1.0, 1.0]:
+                  var t = "Left " if s < 0 else "Right "
+                  tube("Upper back", [v(s * 0.015, 1.41, 0.075), v(s * 0.09, 1.435, 0.055), v(s * 0.185, 1.43, -0.02)], [0.012, 0.009, 0.011])
+                  ball("Upper back", v(s * 0.1, 1.35, -0.1), v(0.055, 0.08, 0.01), null, v(0, s * 0.3, 0))
+                  joint(t + "arm", "Upper back", v(s * 0.2, 1.41, -0.02), 55.0, 4.0, 5.0)
+                  long_bone(t + "arm", v(s * 0.2, 1.41, -0.02), v(s * 0.245, 1.11, -0.03), 0.028, 0.013)
+                  joint(t + "elbow", t + "arm", v(s * 0.245, 1.11, -0.03), 50.0, 3.5, 6.0)
+                  long_bone(t + "elbow", v(s * 0.235, 1.1, -0.03), v(s * 0.27, 0.86, 0.0), 0.017, 0.008)
+                  long_bone(t + "elbow", v(s * 0.258, 1.1, -0.03), v(s * 0.3, 0.86, 0.0), 0.014, 0.007)
+                  joint(t + "hand", t + "elbow", v(s * 0.285, 0.85, 0.0), 45.0, 3.0, 8.0)
+                  for f in 5:
+                      var bx = s * (0.262 + f * 0.012)
+                      var tip = v(s * (0.245 + f * 0.022), 0.69 + abs(f - 2) * 0.012, 0.025)
+                      var k = v(bx + s * (f - 2) * 0.006, 0.785, 0.01)
+                      if f == 0:
+                          k = v(s * 0.24, 0.8, 0.025)
+                          tip = v(s * 0.215, 0.74, 0.045)
+                      long_bone(t + "hand", v(bx, 0.84, 0.0), k, 0.007, 0.004)
+                      long_bone(t + "hand", k, tip, 0.006, 0.003)
+                  joint(t + "leg", "Hip", v(s * 0.095, 0.93, 0.0), 80.0, 5.0, 3.5)
+                  long_bone(t + "leg", v(s * 0.095, 0.93, 0.0), v(s * 0.14, 0.905, -0.005), 0.026, 0.017)
+                  long_bone(t + "leg", v(s * 0.14, 0.905, -0.005), v(s * 0.095, 0.51, 0.005), 0.033, 0.017)
+                  joint(t + "knee", t + "leg", v(s * 0.095, 0.5, 0.005), 70.0, 4.0, 5.0)
+                  ball(t + "knee", v(s * 0.095, 0.5, 0.045), v(0.025, 0.027, 0.014))
+                  long_bone(t + "knee", v(s * 0.095, 0.48, 0.0), v(s * 0.09, 0.085, -0.01), 0.033, 0.014)
+                  long_bone(t + "knee", v(s * 0.13, 0.46, -0.015), v(s * 0.125, 0.07, -0.02), 0.013, 0.007)
+                  joint(t + "foot", t + "knee", v(s * 0.1, 0.07, -0.01), 90.0, 5.0, 6.0)
+                  ball(t + "foot", v(s * 0.1, 0.038, -0.045), v(0.027, 0.028, 0.04))
+                  for f in 5:
+                      var mid = v(s * (0.07 + f * 0.018), 0.03, 0.08)
+                      long_bone(t + "foot", v(s * (0.09 + f * 0.007), 0.05, -0.01), mid, 0.011, 0.006)
+                      long_bone(t + "foot", mid, mid + v(s * f * 0.003, -0.015, 0.055 - f * 0.007), 0.008, 0.004)
 
           func _ready():
-              RenderingServer.set_default_clear_color(Color(0.10, 0.12, 0.22))
+              bone = mat(Color.WHITE, 0.55)
+              var noise = FastNoiseLite.new()
+              noise.frequency = 0.03
+              var ramp = Gradient.new()
+              ramp.set_color(0, Color(0.62, 0.52, 0.36))
+              ramp.set_color(1, Color(0.93, 0.88, 0.75))
+              var tex = NoiseTexture2D.new()
+              tex.seamless = true
+              tex.noise = noise
+              tex.color_ramp = ramp
+              bone.albedo_texture = tex
+              bone.uv1_triplanar = true
+              bone.uv1_scale = Vector3.ONE * 4.0
+              dark = mat(Color(0.05, 0.03, 0.02), 1.0)
+              white = mat(Color(0.95, 0.93, 0.88), 0.2)
+              iris = mat(Color(0.08, 0.05, 0.03), 0.1)
+
+              var env = Environment.new()
+              env.background_mode = Environment.BG_COLOR
+              env.background_color = Color(0.03, 0.04, 0.07)
+              env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+              env.ambient_light_color = Color(0.35, 0.38, 0.5)
+              var we = WorldEnvironment.new()
+              we.environment = env
+              add_child(we)
+              for l in [[Vector3(-40, -35, 0), 1.2, Color(1, 0.95, 0.85), true], [Vector3(-10, 140, 0), 0.7, Color(0.5, 0.65, 1), false]]:
+                  var light = DirectionalLight3D.new()
+                  light.rotation_degrees = l[0]
+                  light.light_energy = l[1]
+                  light.light_color = l[2]
+                  light.shadow_enabled = l[3]
+                  light.directional_shadow_max_distance = 6.0
+                  add_child(light)
+              cam = Camera3D.new()
+              cam.fov = 35.0
+              cam.position = Vector3(0, 0.9, 3.25)
+              add_child(cam)
+              rig = Node3D.new()
+              add_child(rig)
               build_body()
+
+              var ui = CanvasLayer.new()
+              add_child(ui)
+              title = Label.new()
+              title.text = "Slap the skeleton!"
+              title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+              title.add_theme_font_size_override("font_size", 36)
+              ui.add_child(title)
+              button = Label.new()
+              button.text = "< ROTATE >"
+              button.size = Vector2(190, 110)
+              button.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+              button.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+              button.add_theme_font_size_override("font_size", 28)
+              var box = StyleBoxFlat.new()
+              box.bg_color = Color(1, 1, 1, 0.15)
+              box.set_corner_radius_all(55)
+              button.add_theme_stylebox_override("normal", box)
+              ui.add_child(button)
+
               sound = AudioStreamPlayer.new()
-              sound.stream = make_slap()
+              var data = PackedByteArray()
+              data.resize(6000)
+              for i in 3000:
+                  var t = i / 22050.0
+                  data.encode_s16(i * 2, int((randf_range(-1, 1) * exp(-t * 90) + sin(t * TAU * 180) * exp(-t * 35) * 0.6) * 20000))
+              var wav = AudioStreamWAV.new()
+              wav.format = AudioStreamWAV.FORMAT_16_BITS
+              wav.mix_rate = 22050
+              wav.data = data
+              sound.stream = wav
               sound.max_polyphony = 4
               add_child(sound)
 
-          func make_slap() -> AudioStreamWAV:
-              var rate = 22050
-              var count = int(rate * 0.12)
-              var data = PackedByteArray()
-              data.resize(count * 2)
-              for i in count:
-                  var env = exp(-float(i) / rate * 40.0)
-                  var n = randf_range(-1.0, 1.0) * 0.6 + sin(i * TAU * 140.0 / rate) * 0.4
-                  data.encode_s16(i * 2, int(n * env * 26000))
-              var w = AudioStreamWAV.new()
-              w.format = AudioStreamWAV.FORMAT_16_BITS
-              w.mix_rate = rate
-              w.data = data
-              return w
-
-          func flat(p: Vector3) -> Vector2:
-              return center + Vector2(p.x * cos(yaw) + p.z * sin(yaw), p.y) * s
-
-          func depth(p: Vector3) -> float:
-              return -p.x * sin(yaw) + p.z * cos(yaw)
-
           func _process(delta):
-              var dt = min(delta, 0.033)
-              var size = get_viewport_rect().size
-              s = min(size.y / 1150.0, size.x / 440.0)
-              center = Vector2(size.x * 0.5, size.y * 0.5)
-              btn_pos = Vector2(size.x - 95, size.y - 120)
-              for p in parts:
-                  p.av += (-90.0 * p.a - 6.0 * p.av) * dt
-                  p.a = clamp(p.a + p.av * dt, -1.3, 1.3)
-                  p.voff += (-160.0 * p.off - 9.0 * p.voff) * dt
-                  p.off += p.voff * dt
-                  var pv = flat(p.pivot)
-                  var base = Transform2D() if p.parent < 0 else parts[p.parent].xf
-                  p.xf = base * Transform2D(0.0, pv + p.off * s) * Transform2D(p.a, Vector2.ZERO) * Transform2D(0.0, -pv)
-              for e in fx:
-                  e.t += dt
-              fx = fx.filter(func(e): return e.t < 0.3)
-              queue_redraw()
+              var dt = min(delta, 0.033) / 2.0
+              for step in 2:
+                  for j in joints:
+                      j.av += (-j.k * j.a - j.d * j.av) * dt
+                      j.a = (j.a + j.av * dt).limit_length(1.1)
+                      j.voff += (-250.0 * j.off - 10.0 * j.voff) * dt
+                      j.off += j.voff * dt
+              for j in joints:
+                  var len_a = j.a.length()
+                  j.node.basis = Basis(j.a / len_a, len_a) if len_a > 0.0001 else Basis()
+                  j.node.position = j.home + j.off
+              shake = move_toward(shake, 0.0, delta * 0.1)
+              cam.h_offset = randf_range(-shake, shake)
+              var size = get_viewport().get_visible_rect().size
+              title.position = Vector2(0, 70)
+              title.size.x = size.x
+              button.position = size - Vector2(220, 160)
 
-          func find_hit(pos: Vector2) -> int:
-              var best = -1
-              var best_d = 38.0 * s
-              for i in parts.size():
-                  var p = parts[i]
-                  for line in p.lines:
-                      for j in line.size() - 1:
-                          var c = Geometry2D.get_closest_point_to_segment(pos, p.xf * flat(line[j]), p.xf * flat(line[j + 1]))
-                          if pos.distance_to(c) < best_d:
-                              best_d = pos.distance_to(c)
-                              best = i
-                  for b in p.balls:
-                      var d = max(0.0, pos.distance_to(p.xf * flat(b[0])) - b[1] * s)
-                      if d < best_d:
-                          best_d = d
-                          best = i
+          func find_hit(pos: Vector2) -> Dictionary:
+              var from = cam.project_ray_origin(pos)
+              var dir = cam.project_ray_normal(pos)
+              var best = {}
+              var best_t = 100.0
+              for j in joints:
+                  for h in j.hits:
+                      var p: Vector3 = j.node.global_transform * h[0]
+                      var t = (p - from).dot(dir)
+                      if t < best_t and p.distance_to(from + dir * t) < h[1] + 0.015:
+                          best_t = t
+                          best = {"j": j, "point": p, "dir": dir}
               return best
 
-          func slap(i: int, pos: Vector2, swipe: Vector2 = Vector2.ZERO):
-              var p = parts[i]
-              var dir = Vector2(1.0 if pos.x < center.x else -1.0, -0.2)
+          func push(j, point: Vector3, force: Vector3, scale: float):
+              var axis = (point - j.node.global_position).cross(force)
+              if axis.length() < 0.001:
+                  axis = Vector3.RIGHT
+              var inv = j.node.get_parent().global_basis.inverse()
+              j.av += inv * axis.normalized() * j.power * scale
+              j.voff += inv * force * 0.5 * scale
+
+          func slap(hit: Dictionary, pos: Vector2, swipe = Vector2.ZERO):
+              var j = hit.j
+              var side = Vector3(1.0 if pos.x < get_viewport().get_visible_rect().size.x / 2 else -1.0, 0, 0)
               if swipe.length() > 4.0:
-                  dir = swipe.normalized()
-              var r = pos - (p.xf * flat(p.pivot))
-              var turn = sign(r.cross(dir))
-              if turn == 0.0:
-                  turn = sign(dir.x)
-              p.av += turn * 7.0
-              p.voff += dir * 220.0
-              if p.parent >= 0:
-                  parts[p.parent].av += turn * 1.6
-                  parts[p.parent].voff += dir * 60.0
-              if p.name == "Head" or p.name == "Jaw":
-                  parts[ids["Jaw"]].voff += Vector2(0, 350)
-              label_text = p.name + "!"
-              fx.append({"pos": pos, "t": 0.0})
-              sound.pitch_scale = randf_range(0.85, 1.25)
+                  side = Vector3(swipe.x, -swipe.y, 0).normalized()
+              var force: Vector3 = (hit.dir + side).normalized()
+              push(j, hit.point, force, 1.0)
+              var p = j.parent
+              var weight = 0.4
+              while p != null:
+                  push(p, hit.point, force, weight)
+                  weight *= 0.4
+                  p = p.parent
+              if j.name in ["Head", "Jaw", "Nose", "Left eye", "Right eye"]:
+                  J["Jaw"].av.x += 6.0
+                  for n in ["Left eye", "Right eye", "Nose"]:
+                      J[n].voff += Vector3(randf_range(-0.3, 0.3), randf_range(-0.3, 0.3), 0.3)
+              title.text = j.name + "!"
+              shake = 0.015
+              sound.pitch_scale = randf_range(0.8, 1.2)
               sound.play()
-              Input.vibrate_handheld(40)
+              Input.vibrate_handheld(50)
 
           func _input(event):
               if event is InputEventScreenTouch:
-                  if event.pressed:
-                      if event.position.distance_to(btn_pos) < 80:
-                          btn_finger = event.index
-                      else:
-                          var i = find_hit(event.position)
-                          last_hit[event.index] = i
-                          if i >= 0:
-                              slap(i, event.position)
-                  else:
+                  if not event.pressed:
                       last_hit.erase(event.index)
                       if event.index == btn_finger:
                           btn_finger = -1
+                  elif button.get_global_rect().has_point(event.position):
+                      btn_finger = event.index
+                  else:
+                      var hit = find_hit(event.position)
+                      if hit:
+                          last_hit[event.index] = hit.j.name
+                          slap(hit, event.position)
               elif event is InputEventScreenDrag:
                   if event.index == btn_finger:
-                      yaw = wrapf(yaw + event.relative.x * 0.015, -PI, PI)
+                      rig.rotation.y += event.relative.x * 0.015
                   else:
-                      var i = find_hit(event.position)
-                      if i >= 0 and i != last_hit.get(event.index, -1):
-                          slap(i, event.position, event.relative)
-                      last_hit[event.index] = i
-
-          func _draw():
-              for p in parts:
-                  draw_set_transform_matrix(p.xf)
-                  for line in p.lines:
-                      var pts = PackedVector2Array()
-                      for q in line:
-                          pts.append(flat(q))
-                      var w = (17.0 if line.size() == 2 else 9.0) * s
-                      draw_polyline(pts, EDGE, w + 4 * s, true)
-                      draw_polyline(pts, BONE, w, true)
-                      for e in [pts[0], pts[pts.size() - 1]]:
-                          draw_circle(e, w * 0.65, BONE)
-                  for b in p.balls:
-                      if b[2] == DARK and depth(b[0]) < 15.0:
-                          continue
-                      if b[2] == BONE:
-                          draw_circle(flat(b[0]), (b[1] + 3) * s, EDGE)
-                      draw_circle(flat(b[0]), b[1] * s, b[2])
-              draw_set_transform_matrix(Transform2D())
-              for e in fx:
-                  for k in 8:
-                      var d = Vector2.from_angle(k * TAU / 8)
-                      draw_line(e.pos + d * (20 + e.t * 180), e.pos + d * (40 + e.t * 220), Color(1, 0.8, 0.2, 1 - e.t * 3), 6)
-              var font = ThemeDB.fallback_font
-              draw_string(font, Vector2(0, 90), label_text, HORIZONTAL_ALIGNMENT_CENTER, get_viewport_rect().size.x, 36, Color.WHITE)
-              draw_circle(btn_pos, 70, Color(1, 1, 1, 0.18))
-              draw_arc(btn_pos, 48, 0.4, TAU - 0.4, 32, Color.WHITE, 6, true)
-              draw_string(font, btn_pos + Vector2(-70, 10), "< SWIPE >", HORIZONTAL_ALIGNMENT_CENTER, 140, 22, Color.WHITE)
+                      var hit = find_hit(event.position)
+                      var n = hit.j.name if hit else ""
+                      if hit and n != last_hit.get(event.index, ""):
+                          slap(hit, event.position, event.relative)
+                      last_hit[event.index] = n
           EOF
 
       # ---------- PART 4: check and export ----------
