@@ -97,19 +97,16 @@ jobs:
           EOF
 
       # ---------- PART 3: game scripts and models ----------
-      - name: Create game and get models
+      - name: Create game scripts
         run: |
           cat > game/main.gd <<'EOF'
           extends Node3D
 
-          const MODELS = ["man", "woman", "guard"]
-          # bone: stiffness, damping, hit radius (m)
-          const SETUP = {"Hips": [120.0, 12.0, 0.15], "Spine": [110.0, 10.0, 0.14], "Spine1": [110.0, 10.0, 0.15],
-              "Spine2": [100.0, 10.0, 0.16], "Neck": [90.0, 8.0, 0.07], "Head": [75.0, 7.0, 0.13],
-              "LeftShoulder": [120.0, 11.0, 0.08], "LeftArm": [45.0, 5.0, 0.07], "LeftForeArm": [40.0, 4.0, 0.06], "LeftHand": [35.0, 3.5, 0.07],
-              "RightShoulder": [120.0, 11.0, 0.08], "RightArm": [45.0, 5.0, 0.07], "RightForeArm": [40.0, 4.0, 0.06], "RightHand": [35.0, 3.5, 0.07],
-              "LeftUpLeg": [90.0, 9.0, 0.1], "LeftLeg": [80.0, 8.0, 0.08], "LeftFoot": [90.0, 8.0, 0.08],
-              "RightUpLeg": [90.0, 9.0, 0.1], "RightLeg": [80.0, 8.0, 0.08], "RightFoot": [90.0, 8.0, 0.08]}
+          const MODELS = ["man", "woman", "guard", "kid", "biker", "boss"]
+          # bone: stiffness, damping, hit radius, MAX joint angle (rad) - bones can never over-rotate
+          const SETUP = {"Hips": [120.0, 12.0, 0.15, 0.35], "Spine": [110.0, 10.0, 0.14, 0.30], "Spine1": [110.0, 10.0, 0.15, 0.30], "Spine2": [100.0, 10.0, 0.16, 0.30], "Neck": [90.0, 8.0, 0.07, 0.50], "Head": [75.0, 7.0, 0.13, 0.65], "LeftShoulder": [120.0, 11.0, 0.08, 0.40], "LeftArm": [45.0, 5.0, 0.07, 1.50], "LeftForeArm": [40.0, 4.0, 0.06, 1.70], "LeftHand": [35.0, 3.5, 0.07, 1.00], "RightShoulder": [120.0, 11.0, 0.08, 0.40], "RightArm": [45.0, 5.0, 0.07, 1.50], "RightForeArm": [40.0, 4.0, 0.06, 1.70], "RightHand": [35.0, 3.5, 0.07, 1.00], "LeftUpLeg": [90.0, 9.0, 0.10, 1.20], "LeftLeg": [80.0, 8.0, 0.08, 1.50], "LeftFoot": [90.0, 8.0, 0.08, 0.60], "RightUpLeg": [90.0, 9.0, 0.10, 1.20], "RightLeg": [80.0, 8.0, 0.08, 1.50], "RightFoot": [90.0, 8.0, 0.08, 0.60]}
+          # model: voice pitch, voice rate, attitude
+          const PERSONA = {"man": [115.0, 0.95, "chill"], "woman": [235.0, 1.15, "dramatic"], "guard": [95.0, 0.75, "tough"], "kid": [210.0, 1.35, "hyper"], "biker": [105.0, 0.80, "aggressive"], "boss": [125.0, 0.85, "arrogant"]}
 
           var rig: Node3D
           var body: Node3D
@@ -130,6 +127,8 @@ jobs:
           var R = Vector3.ZERO
           var reach = []
           var fall = 0.0
+          var fall_state = "none"
+          var fall_timer = 0.0
           var combo = 0
           var last_time = -9.0
           var slow = 0.0
@@ -138,14 +137,11 @@ jobs:
           var flash: ColorRect
           var pop: Label
           var voice: AudioStreamPlayer
-          var FACE = {"blink": "eyeblink", "squint": "eyesquint", "open": "jawopen", "frown": "mouthfrown",
-              "angry": "browdown", "worry": "browinnerup", "wide": "eyewide"}
-          const ALIAS = {"Hips": ["Hips", "Pelvis"], "LeftShoulder": ["LeftShoulder", "L Clavicle"],
-              "LeftArm": ["LeftArm", "L UpperArm"], "LeftForeArm": ["LeftForeArm", "L Forearm"],
-              "LeftHand": ["LeftHand", "L Hand"], "LeftUpLeg": ["LeftUpLeg", "L Thigh"],
-              "LeftLeg": ["LeftLeg", "L Calf"], "LeftFoot": ["LeftFoot", "L Foot"], "LeftToe": ["LeftToeBase", "L Toe0"]}
-          var CLIPS = {"face": [3.2, "SLAP!"], "head": [2.7, "BONK!"], "belly": [3.1, "OOF!"], "chest": [2.8, "UGH!"],
-              "back": [2.5, "AAH!"], "arm": [2.6, "OW!"], "leg": [2.9, "OUCH!"], "pinch": [2.5, "HEY!"], "fall": [4.4, "K.O.!"]}
+          var dodge_cd = 0.0
+          var idle_cd = 6.0
+          var FACE = {"blink": "eyeblink", "squint": "eyesquint", "open": "jawopen", "frown": "mouthfrown", "angry": "browdown", "worry": "browinnerup", "wide": "eyewide"}
+          const ALIAS = {"Hips": ["Hips", "Pelvis"], "LeftShoulder": ["LeftShoulder", "L Clavicle"], "LeftArm": ["LeftArm", "L UpperArm"], "LeftForeArm": ["LeftForeArm", "L Forearm"], "LeftHand": ["LeftHand", "L Hand"], "LeftUpLeg": ["LeftUpLeg", "L Thigh"], "LeftLeg": ["LeftLeg", "L Calf"], "LeftFoot": ["LeftFoot", "L Foot"], "LeftToe": ["LeftToeBase", "L Toe0"]}
+          var CLIPS = {"face": [3.2, "SLAP!"], "head": [2.7, "BONK!"], "belly": [3.1, "OOF!"], "chest": [2.8, "UGH!"], "back": [2.5, "AAH!"], "arm": [2.6, "OW!"], "leg": [2.9, "OUCH!"], "pinch": [2.5, "HEY!"], "fall": [4.4, "K.O.!"], "dodge": [1.1, "MISS!"], "taunt": [2.4, "..."], "beg": [2.6, "PLEASE!"], "laugh": [2.6, "HAHA!"], "cough": [1.5, "AHEM!"], "getup": [1.9, "I'M UP!"]}
           var btn_finger = -1
           var labels = []
           var rotate_btn: Label
@@ -168,12 +164,7 @@ jobs:
               var we = WorldEnvironment.new()
               we.environment = env
               add_child(we)
-
-              for l in [
-                  [Vector3(-42, -32, 0), 1.35, Color(1.0, 0.90, 0.74), true],
-                  [Vector3(24, 55, 0), 0.45, Color(0.76, 0.82, 0.90), false],
-                  [Vector3(-25, 165, 0), 0.72, Color(0.92, 0.78, 0.60), false]
-              ]:
+              for l in [[Vector3(-42, -32, 0), 1.35, Color(1.0, 0.90, 0.74), true], [Vector3(24, 55, 0), 0.45, Color(0.76, 0.82, 0.90), false], [Vector3(-25, 165, 0), 0.72, Color(0.92, 0.78, 0.60), false]]:
                   var light = DirectionalLight3D.new()
                   light.rotation_degrees = l[0]
                   light.light_energy = l[1]
@@ -181,7 +172,6 @@ jobs:
                   light.shadow_enabled = l[3]
                   light.directional_shadow_max_distance = 10.0
                   add_child(light)
-
               var floor_mesh = MeshInstance3D.new()
               var plane = PlaneMesh.new()
               plane.size = Vector2(28, 28)
@@ -191,7 +181,6 @@ jobs:
               fm.roughness = 0.92
               floor_mesh.material_override = fm
               add_child(floor_mesh)
-
               var dust = CPUParticles3D.new()
               var mote = SphereMesh.new()
               mote.radius = 0.008
@@ -211,20 +200,17 @@ jobs:
               dust.initial_velocity_min = 0.02
               dust.initial_velocity_max = 0.06
               add_child(dust)
-
               cam = Camera3D.new()
               cam.fov = 35.0
               cam.position = Vector3(0, 0.95, 3.4)
               add_child(cam)
               rig = Node3D.new()
               add_child(rig)
-
               var ui = CanvasLayer.new()
               add_child(ui)
               for n in MODELS:
                   labels.append(make_label(ui, n.capitalize()))
               rotate_btn = make_label(ui, "< ROTATE >")
-
               var data = PackedByteArray()
               data.resize(6000)
               for i in 3000:
@@ -246,7 +232,7 @@ jobs:
               b.text = text
               b.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
               b.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-              b.add_theme_font_size_override("font_size", 28)
+              b.add_theme_font_size_override("font_size", 24)
               var box = StyleBoxFlat.new()
               box.bg_color = Color(0.12, 0.10, 0.08, 0.45)
               box.set_corner_radius_all(30)
@@ -257,7 +243,6 @@ jobs:
           func pos(n: String) -> Vector3:
               return skel.global_transform * skel.get_bone_global_pose(bones[n].i).origin
 
-          # rotate a bone about a world-space axis, on top of its present pose
           func turn(n: String, axis: Vector3, angle: float):
               if abs(angle) < 0.0001 or axis.length() < 0.0001:
                   return
@@ -268,11 +253,23 @@ jobs:
               var pb = Basis() if p < 0 else skel.get_bone_global_pose(p).basis.orthonormalized()
               skel.set_bone_pose_rotation(i, (pb.inverse() * Basis(a, angle) * g).get_rotation_quaternion())
 
-          # swing bone n so that the point at bone 'tip' moves toward target
           func aim(n: String, tip: String, target: Vector3, weight: float):
               var from = (pos(tip) - pos(n)).normalized()
               var to = (target - pos(n)).normalized()
               turn(n, from.cross(to), from.angle_to(to) * weight)
+
+          # hard joint limit: a bone can never rotate past its anatomical range
+          func limit_bone(n: String):
+              var i = bones[n].i
+              var q = skel.get_bone_pose_rotation(i) * bones[n].base.inverse()
+              var l = Vector3(q.x, q.y, q.z).length()
+              if l < 0.0001:
+                  return
+              var ang = 2.0 * atan2(l, absf(q.w))
+              var maxa: float = SETUP[n][3]
+              if ang > maxa:
+                  var axis = Vector3(q.x, q.y, q.z) / l
+                  skel.set_bone_pose_rotation(i, Quaternion(axis, maxa) * bones[n].base)
 
           func find_hit(screen: Vector2) -> Dictionary:
               if skel == null:
@@ -332,7 +329,6 @@ jobs:
               img.generate_mipmaps()
               return ImageTexture.create_from_image(img)
 
-          # textures are matched by material name; face shapes by ARKit name
           func dress(mi: MeshInstance3D, folder: String):
               var mesh = mi.mesh
               for s in mesh.get_surface_count():
@@ -340,7 +336,6 @@ jobs:
                   if old == null:
                       continue
                   var base = "res://%s/%s" % [folder, old.resource_name]
-                  print("material: ", old.resource_name, " texture: ", ResourceLoader.exists(base + "_color.tga"))
                   if not ResourceLoader.exists(base + "_color.tga"):
                       continue
                   var m = StandardMaterial3D.new()
@@ -365,7 +360,6 @@ jobs:
                   for k in FACE:
                       if names[i].contains(FACE[k]) and (not arkit or names[i].contains("ak_")):
                           found[k] = found.get(k, []) + [i]
-              print("face shapes: ", found.keys())
               if not found.is_empty():
                   shapes.append([mi, found])
 
@@ -381,6 +375,8 @@ jobs:
               act = {}
               yaw = 0.0
               combo = 0
+              fall = 0.0
+              fall_state = "none"
               rig.transform = Transform3D()
               var folder = MODELS[index]
               var path = "res://%s.glb" % folder
@@ -408,8 +404,9 @@ jobs:
               var toe = find_bone("LeftToe")
               if toe >= 0 and (skel.global_transform * skel.get_bone_global_pose(toe).origin).z < pos("LeftFoot").z:
                   body.rotate_y(PI)
+              var target_h = 1.15 if folder == "kid" else 1.48
               var low = min(pos("LeftFoot").y, pos("RightFoot").y)
-              body.scale *= 1.48 / max(pos("Head").y - low, 0.001)
+              body.scale *= target_h / max(pos("Head").y - low, 0.001)
               body.position = Vector3(-pos("Hips").x, 0, -pos("Hips").z)
               body.position.y = 0.09 - min(pos("LeftFoot").y, pos("RightFoot").y)
               for side in ["Left", "Right"]:
@@ -420,6 +417,8 @@ jobs:
                   bones[n].base = skel.get_bone_pose_rotation(bones[n].i)
               for n in bones:
                   bones[n].g = skel.get_bone_global_pose(bones[n].i).basis.orthonormalized()
+              dodge_cd = 0.0
+              idle_cd = randf_range(4.0, 8.0)
 
           func seg_end(n: String) -> Vector3:
               if n == "Head":
@@ -586,19 +585,61 @@ jobs:
                       F.angry = h
                       F.frown = h
                   "fall":
-                      fall = ease_io(t, 0.6, 2.6, 4.2)
                       var flail = ease_io(t, 0.2, 0.7, 1.7)
                       add("LeftArm", -0.5 * flail, 0.0, (2.0 + sin(t * 20.0) * 0.2) * flail)
                       add("RightArm", -0.5 * flail, 0.0, -(2.0 + sin(t * 23.0) * 0.2) * flail)
                       add("LeftUpLeg", -0.5 * flail)
                       add("RightUpLeg", -0.3 * flail)
                       both_hands("top", ease_io(t, 1.4, 2.4, 3.1))
-                      var up = ease_io(t - 2.6, 0.5, 0.8, 1.7)
-                      add("Spine", 0.6 * up)
-                      crouch(up)
                       F.blink = ease_io(t, 0.6, 2.2, 2.8)
                       F.open = ease_io(t, 0.1, 1.5, 2.6) * 0.6
                       F.angry = ease_io(t - 3.0, 0.3, 1.0, 1.4)
+                  "dodge":
+                      var w = ease_io(t, 0.05, 0.45, 1.0)
+                      add("Spine", 0.0, 0.0, d * 0.30 * w)
+                      add("Spine1", 0.0, 0.0, d * 0.25 * w)
+                      add("Head", 0.10 * w, -d * 0.40 * w)
+                      step_leg("Left" if d > 0 else "Right", w)
+                      add("LeftArm", -0.8 * w, 0.0, 0.8 * w)
+                      add("RightArm", -0.8 * w, 0.0, -0.8 * w)
+                      F.wide = w
+                      F.smile = 0.5 * w
+                  "taunt":
+                      var w = ease_io(t, 0.2, 1.8, 2.3)
+                      reach.append(["Right", "beckon", w])
+                      add("Head", 0.0, 0.30 * w, d * 0.18 * w)
+                      add("Spine2", 0.0, 0.0, -d * 0.12 * w)
+                      step_leg("Right", 0.5 * w)
+                      F.smile = 0.6 * w
+                  "beg":
+                      var w = ease_io(t, 0.25, 2.0, 2.5)
+                      both_hands("pray", w)
+                      add("Head", 0.35 * w)
+                      crouch(0.5 * w)
+                      F.worry = w
+                      F.frown = w
+                      F.open = 0.5 * w
+                  "laugh":
+                      var w = ease_io(t, 0.2, 0.8, 2.4)
+                      add("Spine", -0.15 * w)
+                      add("Spine1", sin(t * 12.0) * 0.12 * w - 0.1 * w)
+                      add("Head", -0.3 * w, 0.0, sin(t * 9.0) * 0.1 * w)
+                      both_hands("belly", w)
+                      F.smile = w
+                      F.open = (0.3 + 0.4 * absf(sin(t * 10.0))) * w
+                  "cough":
+                      var w = ease_io(t, 0.1, 0.4, 1.2)
+                      add("Head", 0.4 * w)
+                      add("Spine", 0.3 * w)
+                      reach.append(["Right", "mouth", w])
+                      F.squint = w
+                      F.open = 0.4 * w
+                  "getup":
+                      var w = ease_io(t, 0.3, 1.4, 1.8)
+                      reach.append(["Left", "knee", w])
+                      reach.append(["Right", "knee", w])
+                      add("Head", -0.2 * w)
+                      F.sneer = w
 
           func set_local(n: String, global_basis_wanted: Basis):
               var i = bones[n].i
@@ -620,6 +661,7 @@ jobs:
                       turn(n, rig.global_basis.x, P[n].x)
                       turn(n, Vector3.UP, P[n].y)
                       turn(n, rig.global_basis.z, P[n].z)
+                  limit_bone(n)
 
           func apply_hands():
               for r in reach:
@@ -638,23 +680,26 @@ jobs:
                       aim(side + "Arm", side + "Hand", target, 0.7)
                   skel.set_bone_pose_rotation(upper, before_upper.slerp(skel.get_bone_pose_rotation(upper), w))
                   skel.set_bone_pose_rotation(lower, before_lower.slerp(skel.get_bone_pose_rotation(lower), w))
+                  limit_bone(side + "Arm")
+                  limit_bone(side + "ForeArm")
 
           func _process(delta):
               var real = delta / max(Engine.time_scale, 0.01)
               var dt = min(delta, 0.033)
               time += dt
               slow -= real
+              dodge_cd -= real
               if slow <= 0.0:
                   Engine.time_scale = 1.0
               var size = get_viewport().get_visible_rect().size
               var count = max(labels.size(), 1)
-              var gap = 12.0
-              var total_w = min(size.x - 40.0, 620.0)
+              var gap = 10.0
+              var total_w = min(size.x - 30.0, 780.0)
               var btn_w = (total_w - gap * (count - 1)) / count
               var start_x = (size.x - total_w) * 0.5
               for i in labels.size():
-                  labels[i].position = Vector2(start_x + i * (btn_w + gap), 50)
-                  labels[i].size = Vector2(btn_w, 70)
+                  labels[i].position = Vector2(start_x + i * (btn_w + gap), 46)
+                  labels[i].size = Vector2(btn_w, 64)
                   labels[i].modulate.a = 1.0 if i == current else 0.52
               rotate_btn.size = Vector2(200, 100)
               rotate_btn.position = size - Vector2(225, 140)
@@ -679,13 +724,13 @@ jobs:
               F = {}
               R = Vector3.ZERO
               reach = []
-              fall = 0.0
               for n in bones:
                   var b = bones[n]
                   b.v += (-SETUP[n][0] * b.a - SETUP[n][1] * b.v) * dt
-                  b.a = (b.a + b.v * dt).limit_length(0.9)
+                  b.a = (b.a + b.v * dt).limit_length(0.55)
                   skel.set_bone_pose_rotation(b.i, b.base)
               push_vel += (-45.0 * push_pos - 9.0 * push_vel) * dt
+              push_vel.y -= 1.2 * dt if fall_state != "none" else 0.0
               push_pos += push_vel * dt
               add("Spine1", -sin(time * 1.8) * 0.03)
               add("Spine2", -sin(time * 1.8 - 0.3) * 0.02)
@@ -693,11 +738,32 @@ jobs:
               R.y += sin(time * 1.8) * 0.008
               if fmod(time, 3.6) < 0.14:
                   F.blink = 1.0
+              # realistic fall state machine: falling -> down (bounce) -> up (get up)
+              var fall_e = 0.0
+              if fall_state == "falling":
+                  fall = move_toward(fall, 1.0, real * 2.6)
+                  fall_e = smoothstep(0.0, 1.0, fall)
+                  if fall >= 0.999:
+                      fall_state = "down"
+                      fall_timer = 2.6
+                      shake = 0.05
+              elif fall_state == "down":
+                  fall_timer -= real
+                  fall_e = 1.0 + 0.025 * sin(fall_timer * 16.0) * clampf(fall_timer, 0.0, 1.0)
+                  if fall_timer <= 0.0:
+                      fall_state = "up"
+              elif fall_state == "up":
+                  fall = move_toward(fall, 0.0, real * 1.3)
+                  fall_e = smoothstep(0.0, 1.0, fall)
+                  crouch(0.8 * (1.0 - fall_e))
+                  if fall <= 0.001:
+                      fall_state = "none"
+                      fall = 0.0
               if not act.is_empty():
                   act.t += dt
                   if act.t > CLIPS[act.type][0]:
                       act = {}
-              if act.is_empty():
+              if act.is_empty() and fall_state == "none":
                   var watching = false
                   for k in touches:
                       var at: Vector2 = touches[k].pos
@@ -708,13 +774,17 @@ jobs:
                       break
                   if not watching:
                       add("Head", sin(time * 0.7) * 0.025, sin(time * 0.55) * 0.16)
-              else:
+                      idle_cd -= real
+                      if idle_cd <= 0.0:
+                          idle_cd = randf_range(8.0, 15.0)
+                          act = {"type": "taunt", "t": 0.0, "dir": 1.0, "s": "Left", "bone": "Head", "local": Vector3.ZERO, "behind": false}
+              elif not act.is_empty():
                   acting()
               var turned = Basis(Vector3.UP, yaw)
-              rig.basis = turned * Basis(Vector3.RIGHT, -1.45 * fall)
-              rig.position = push_pos + turned * (R + Vector3(0, 0.14 * fall, 0))
-              cam.position = Vector3(0, 0.95, 3.4).lerp(Vector3(0, 2.8, 2.3), fall)
-              cam.look_at(Vector3(0, 0.95, 0).lerp(turned * Vector3(0, 0.1, -0.8), fall))
+              rig.basis = turned * Basis(Vector3.RIGHT, -1.45 * fall_e)
+              rig.position = push_pos + turned * (R + Vector3(0, 0.14 * fall_e, 0))
+              cam.position = Vector3(0, 0.95, 3.4).lerp(Vector3(0, 2.8, 2.3), fall_e)
+              cam.look_at(Vector3(0, 0.95, 0).lerp(turned * Vector3(0, 0.1, -0.8), fall_e))
               apply_pose()
               apply_hands()
               for k in FACE:
@@ -762,7 +832,7 @@ jobs:
               if kind != "pinch":
                   combo = combo + 1 if now - last_time < 2.2 else 1
                   last_time = now
-              if not act.is_empty() and act.type == "fall":
+              if not act.is_empty() and (act.type == "fall" or fall_state != "none"):
                   return
               var type = "arm"
               if kind == "pinch":
@@ -784,7 +854,7 @@ jobs:
               var world = skel.global_transform.affine_inverse() * hit.point
               var local = skel.get_bone_global_pose(bones[n].i).affine_inverse() * world
               act = {"type": type, "t": 0.0, "dir": d, "s": s, "bone": n, "local": local, "behind": behind}
-              push_vel += Vector3(d * 0.5, 0, -0.3 if not behind else 0.3) * (power / 8.0)
+              push_vel += Vector3(d * 0.6, 0.9 if kind == "slap" else 0.3, -0.35 if not behind else 0.35) * (power / 8.0)
               pop.text = CLIPS[type][1]
               pop.reset_size()
               pop.modulate.a = 1.0
@@ -794,9 +864,9 @@ jobs:
               if kind == "slap" or type == "fall":
                   Engine.time_scale = 0.35
                   slow = 0.22
-              var pitch = 130.0 if current == 0 else (250.0 if current == 1 else 105.0)
-              voice.stream = grunt(pitch, 0.75 if type == "fall" else 0.35)
-              voice.pitch_scale = randf_range(0.92, 1.1)
+              var p = PERSONA[MODELS[current]]
+              voice.stream = grunt(p[0], 0.75 if type == "fall" else 0.35)
+              voice.pitch_scale = randf_range(0.92, 1.1) * p[1]
               voice.play()
 
           func touch_hit(screen: Vector2, swipe: Vector2, kind: String):
@@ -822,7 +892,21 @@ jobs:
                   if rotate_btn.get_global_rect().has_point(event.position):
                       btn_finger = event.index
                       return
+                  var size = get_viewport().get_visible_rect().size
                   var touch = {"pos": event.position, "start": event.position, "time": 0.0, "used": false}
+                  # alive: sometimes he dodges a head tap instead of taking it
+                  if act.is_empty() and fall_state == "none" and dodge_cd <= 0.0 and randf() < 0.30:
+                      var hh = find_hit(event.position)
+                      if not hh.is_empty() and (hh.bone == "Head" or hh.bone == "Neck"):
+                          dodge_cd = 1.8
+                          touch.used = true
+                          var dd = 1.0 if event.position.x < size.x / 2 else -1.0
+                          act = {"type": "dodge", "t": 0.0, "dir": dd, "s": "Left", "bone": "Head", "local": Vector3.ZERO, "behind": false}
+                          pop.text = "MISS!"
+                          pop.reset_size()
+                          pop.modulate.a = 1.0
+                          touches[event.index] = touch
+                          return
                   for k in touches:
                       var other = touches[k]
                       if not other.used and other.pos.distance_to(event.position) < 260.0:
@@ -842,22 +926,16 @@ jobs:
                           if not find_hit(at).is_empty():
                               touch.used = true
                               touch_hit(at, event.relative, "slap")
+
           EOF
 
           cat > game/drama.gd <<'EOF'
           extends "res://main.gd"
 
-          const ANCHORS = {"cL": Vector3(0.045, 0.06, 0.09), "cR": Vector3(-0.045, 0.06, 0.09),
-              "oL": Vector3(0.085, 0.072, 0.065), "oR": Vector3(-0.085, 0.072, 0.065),
-              "uL": Vector3(0.045, 0.11, 0.09), "uR": Vector3(-0.045, 0.11, 0.09),
-              "eL": Vector3(0.032, 0.095, 0.1), "eR": Vector3(-0.032, 0.095, 0.1), "top": Vector3(0, 0.19, 0.02)}
-          const FOCUS = {"face": 1.0, "shy": 1.0, "cry": 0.75, "angry": 0.6, "head": 0.7, "pinch": 0.4}
-          const LINES = {"face": ["HOW DARE YOU?!", "Not my FACE!", "What was that for?!"], "head": ["I see stars...", "My head!"],
-              "belly": ["Oof... my lunch!", "Not the stomach!"], "chest": ["Whoa, easy!", "Can't... breathe!"],
-              "back": ["Ow, my back!", "Sneaky!"], "arm": ["Ouch ouch ouch!", "That stings!"], "leg": ["MY LEG!", "Ow ow ow!"],
-              "pinch": ["Eek! No pinching!", "Hey!!"], "fall": ["Tell my story...", "I'm done..."],
-              "angry": ["That's IT!", "You want a fight?!"], "cry": ["I'm calling my lawyer!", "So mean!"],
-              "shy": ["Oh... stop it, you.", "Um... did anyone see that?"]}
+          const ANCHORS = {"cL": Vector3(0.045, 0.06, 0.09), "cR": Vector3(-0.045, 0.06, 0.09), "oL": Vector3(0.085, 0.072, 0.065), "oR": Vector3(-0.085, 0.072, 0.065), "uL": Vector3(0.045, 0.11, 0.09), "uR": Vector3(-0.045, 0.11, 0.09), "eL": Vector3(0.032, 0.095, 0.1), "eR": Vector3(-0.032, 0.095, 0.1), "top": Vector3(0, 0.19, 0.02)}
+          const FOCUS = {"face": 1.0, "shy": 1.0, "cry": 0.75, "angry": 0.6, "head": 0.7, "pinch": 0.4, "laugh": 0.6}
+          const LINES = {"face": ["HOW DARE YOU?!", "Not my FACE!", "What was that for?!", "You hit me, BRO?!"], "head": ["I see stars...", "My head!"], "belly": ["Oof... my lunch!", "Not the stomach!"], "chest": ["Whoa, easy!", "Can't... breathe!"], "back": ["Ow, my back!", "Sneaky!"], "arm": ["Ouch ouch ouch!", "That stings!"], "leg": ["MY LEG!", "Ow ow ow!"], "pinch": ["Eek! No pinching!", "Hey!!"], "fall": ["Tell my story...", "I'm done...", "Man down! MAN DOWN!"], "angry": ["That's IT!", "You want a fight?!", "Say it to my face!"], "cry": ["I'm calling my lawyer!", "So mean!"], "shy": ["Oh... stop it, you.", "Um... did anyone see that?"], "dodge": ["Too slow!", "Ha! Missed!", "Nice try!"], "beg": ["OK OK, mercy!", "We can talk about this!", "Please! I'm fragile!"], "laugh": ["HAHA! Good one!", "You serious right now?!", "Stop, STOP!"], "cough": ["*cough* Excuse me...", "I swallowed my gum!"], "getup": ["I'm up, I'm up!", "That all you got?"], "chest2": ["Wind... knocked out..."]}
+          const TAUNTS = {"chill": ["Yo, you good over there?", "Chill with that finger.", "I'm right here, bro."], "dramatic": ["Excuse ME?!", "Do you KNOW who I am?!", "I demand respect!"], "tough": ["Try that again.", "You serious right now?", "Bring it."], "hyper": ["HA! Can't catch me!", "Wooo! Do something!", "Catch me if you can!"], "aggressive": ["Say that again.", "You want problems?", "Touch me. I dare you."], "arrogant": ["Petty. So petty.", "I bill by the hour for this.", "Peasant behavior."]}
           const SKIN = """
           shader_type spatial;
           render_mode cull_disabled;
@@ -942,13 +1020,14 @@ jobs:
           var tears = []
           var stars = []
           var burst: CPUParticles3D
+          var dust_burst: CPUParticles3D
+          var prev_fall = "none"
+          var said_taunt = false
           var tts = ["", "", ""]
 
           func _ready():
-              FACE.merge({"smile": "mouthsmile", "sneer": "nosesneer", "stretch": "mouthstretch", "tongue": "tongueout",
-                  "puff": "cheekpuff", "down": "eyelookdown", "inL": "eyelookinleft", "inR": "eyelookinright",
-                  "outL": "eyelookoutleft", "outR": "eyelookoutright"})
-              CLIPS.merge({"angry": [2.8, "GRRR!"], "cry": [3.6, "WAAH!"], "shy": [3.2, "^///^"]})
+              FACE.merge({"smile": "mouthsmile", "sneer": "nosesneer", "stretch": "mouthstretch", "tongue": "tongueout", "puff": "cheekpuff", "down": "eyelookdown", "inL": "eyelookinleft", "inR": "eyelookinright", "outL": "eyelookoutleft", "outR": "eyelookoutright"})
+              CLIPS.merge({"angry": [2.8, "GRRR!"], "cry": [3.6, "WAAH!"], "shy": [3.2, "^///^"], "dodge": [1.1, "MISS!"], "taunt": [2.4, "..."], "beg": [2.6, "PLEASE!"], "laugh": [2.6, "HAHA!"], "cough": [1.5, "AHEM!"], "getup": [1.9, "I'M UP!"]})
               super()
               bubble = Label.new()
               bubble.add_theme_font_size_override("font_size", 36)
@@ -969,9 +1048,16 @@ jobs:
               burst.spread = 180.0
               burst.initial_velocity_min = 0.5
               burst.initial_velocity_max = 1.4
+              dust_burst = drops(Color(0.72, 0.64, 0.52), 60, 1.2)
+              dust_burst.one_shot = true
+              dust_burst.explosiveness = 1.0
+              dust_burst.spread = 180.0
+              dust_burst.initial_velocity_min = 0.4
+              dust_burst.initial_velocity_max = 1.6
+              dust_burst.gravity = Vector3(0, -0.6, 0)
               for i in 3:
                   var star = Label3D.new()
-                  star.text = "★"
+                  star.text = "*"
                   star.font_size = 96
                   star.pixel_size = 0.001
                   star.modulate = Color(1.0, 0.85, 0.2)
@@ -1020,6 +1106,8 @@ jobs:
               dizzy = 0.0
               hit_amp = 0.0
               wob = "Head"
+              prev_fall = "none"
+              said_taunt = false
               if skel == null:
                   return
               var head_inverse = skel.get_bone_global_pose(bones["Head"].i).affine_inverse() * skel.global_transform.affine_inverse()
@@ -1044,14 +1132,18 @@ jobs:
                       skins.append(m)
 
           func say(type: String):
-              if not LINES.has(type):
+              var persona: String = PERSONA[MODELS[current]][2]
+              if type == "taunt":
+                  bubble.text = TAUNTS[persona].pick_random()
+              elif LINES.has(type):
+                  bubble.text = LINES[type].pick_random()
+              else:
                   return
-              bubble.text = LINES[type].pick_random()
               bubble.reset_size()
               bubble_t = 1.9
-              if tts[current] != "":
-                  var pitch = 0.85 if current == 0 else (1.2 if current == 1 else 0.72)
-                  DisplayServer.tts_speak(bubble.text, tts[current], 80, pitch, 1.2, 0, true)
+              if tts[current % tts.size()] != "":
+                  var p = PERSONA[MODELS[current]]
+                  DisplayServer.tts_speak(bubble.text, tts[current % tts.size()], 80, p[1] * (0.9 if current == 0 else 1.0), 1.2, 0, true)
 
           func start(type: String):
               act = {"type": type, "t": 0.0, "dir": 1.0, "s": "Left", "bone": "Head", "local": Vector3.ZERO, "behind": false}
@@ -1069,7 +1161,10 @@ jobs:
                   return
               var type: String = act.type
               anger = minf(anger + (1.0 if kind == "pinch" else 1.6), 10.0)
-              queued = "cry" if anger > 8.0 else ("angry" if anger > 3.0 else "")
+              if anger > 8.0:
+                  queued = "cry"
+              elif anger > 3.0:
+                  queued = "angry" if randf() < 0.6 else "beg"
               if type == "fall":
                   queued = "shy"
                   dizzy = 4.4
@@ -1101,6 +1196,8 @@ jobs:
 
           func acting():
               super()
+              if act.is_empty():
+                  return
               var t: float = act.t
               var dur: float = CLIPS[act.type][0]
               var w = ease_io(t, 0.2, dur - 0.6, dur)
@@ -1165,6 +1262,24 @@ jobs:
                       F.down = w
                       F.blink = 0.25 * w
                       F.blush = w
+                  "dodge":
+                      F.smile = 0.7 * w
+                      F.wide = w
+                  "taunt":
+                      if t < 0.06 and not said_taunt:
+                          said_taunt = true
+                          say("taunt")
+                      F.smile = maxf(F.get("smile", 0.0), 0.5 * w)
+                      F.open = 0.3 + 0.3 * absf(sin(t * 8.0)) * w
+                  "beg":
+                      F.worry = w
+                      F.frown = w
+                  "laugh":
+                      F.smile = w
+                  "cough":
+                      F.squint = w
+                  "getup":
+                      F.sneer = w
 
           func apply_pose():
               if act.is_empty():
@@ -1198,6 +1313,12 @@ jobs:
                       return pos("Hips") - fwd * 0.15 + out * 0.03
                   "jab":
                       return pos(side + "Arm") + fwd * 0.55 + Vector3.UP * (0.05 + sin(act.get("t", 0.0) * 14.0) * 0.06)
+                  "beckon":
+                      return pos("Head") + fwd * 0.35 + Vector3(0, -0.02, 0) + out * 0.12
+                  "pray":
+                      return pos("Head") + fwd * 0.18 + Vector3(0, -0.08, 0)
+                  "mouth":
+                      return pos("Head") + fwd * 0.14 + Vector3(0, 0.03, 0) + out * 0.03
               return super(key, side)
 
           func _process(delta):
@@ -1206,7 +1327,7 @@ jobs:
                       var tc = touches[k]
                       if not tc.used and tc.time > 0.3 and tc.pos.distance_to(tc.start) > 40.0:
                           var h = find_hit(tc.pos)
-                          if not h.is_empty() and h.bone in ["Head", "Neck"] and act.get("type", "") != "fall":
+                          if not h.is_empty() and h.bone in ["Head", "Neck"] and act.get("type", "") != "fall" and fall_state == "none":
                               tc.used = true
                               anger = 0.0
                               queued = ""
@@ -1220,6 +1341,14 @@ jobs:
                   var next = queued
                   queued = ""
                   start(next)
+              if act.is_empty():
+                  said_taunt = false
+              if fall_state == "down" and prev_fall != "down":
+                  dust_burst.position = rig.position + Vector3(0, 0.15, 0)
+                  dust_burst.restart()
+              if fall_state == "none" and prev_fall == "up":
+                  start("getup")
+              prev_fall = fall_state
               if spin != 0.0:
                   spin_t += dt
                   rig.basis = Basis(Vector3.UP, spin * TAU * smoothstep(0.0, 0.9, spin_t)) * rig.basis
@@ -1242,11 +1371,7 @@ jobs:
               sway = (sway + sway_v * dt - (top - last_top) * 0.6).limit_length(0.07)
               last_top = top
               var cheek = on_bone("Head", pts["c" + mark_side])
-              var u = {"hit_pos": on_bone(wob, wob_local), "hit_dir": hit_dir, "hit_t": hit_t, "hit_amp": hit_amp,
-                  "mark_pos": cheek, "mark_x": (on_bone("Head", pts["o" + mark_side]) - cheek).normalized(),
-                  "mark_y": (on_bone("Head", pts["u" + mark_side]) - cheek).normalized(), "mark": mark,
-                  "cheek_l": on_bone("Head", pts.cL), "cheek_r": on_bone("Head", pts.cR), "blush": blush,
-                  "head_top": top, "front": rig.global_basis.z.normalized(), "sway": sway}
+              var u = {"hit_pos": on_bone(wob, wob_local), "hit_dir": hit_dir, "hit_t": hit_t, "hit_amp": hit_amp, "mark_pos": cheek, "mark_x": (on_bone("Head", pts["o" + mark_side]) - cheek).normalized(), "mark_y": (on_bone("Head", pts["u" + mark_side]) - cheek).normalized(), "mark": mark, "cheek_l": on_bone("Head", pts.cL), "cheek_r": on_bone("Head", pts.cR), "blush": blush, "head_top": top, "front": rig.global_basis.z.normalized(), "sway": sway}
               for m in skins:
                   for key in u:
                       m.set_shader_parameter(key, u[key])
@@ -1258,25 +1383,45 @@ jobs:
                   var a = time * 5.0 + i * TAU / 3.0
                   stars[i].visible = dizzy > 0.0
                   stars[i].position = top + Vector3(cos(a) * 0.17, 0.07, sin(a) * 0.17)
+              # mouth flaps while the character is talking - feels alive
+              if bubble.visible:
+                  F.open = maxf(F.open, 0.35 + 0.35 * absf(sin(bubble_t * 28.0)))
               bubble_t -= dt
               bubble.visible = bubble_t > 0.0
               var size = get_viewport().get_visible_rect().size
               var above = cam.unproject_position(top + Vector3.UP * 0.1)
-              bubble.position = Vector2(clampf(above.x - bubble.size.x / 2, 10.0, maxf(10.0, size.x - bubble.size.x - 10.0)),
-                  maxf(above.y - bubble.size.y, 250.0))
+              bubble.position = Vector2(clampf(above.x - bubble.size.x / 2, 10.0, maxf(10.0, size.x - bubble.size.x - 10.0)), maxf(above.y - bubble.size.y, 250.0))
+
           EOF
 
+      - name: Download 6 character models (Microsoft Rocketbox)
+        run: |
           git clone --depth 1 --filter=blob:none --no-checkout https://github.com/microsoft/Microsoft-Rocketbox rb
-          git -C rb sparse-checkout set --no-cone '**/Male_Adult_01/**' '**/Female_Adult_01/**' '**/Male_Adult_02/**'
+          git -C rb sparse-checkout set --no-cone '**/Male_Adult_*/**' '**/Female_Adult_*/**' '**/Male_Casual_*/**' '**/Female_Casual_*/**' '**/Male_Child_*/**' '**/Female_Child_*/**'
           git -C rb checkout
-          for pair in man:Male_Adult_01 woman:Female_Adult_01 guard:Male_Adult_02; do
-            n=${pair%:*}; id=${pair#*:}
-            if [ -f "$n.glb" ]; then cp "$n.glb" game/; continue; fi
+          for line in \
+            "man:Male_Adult_01,Male_Casual_01,Male_Adult_02" \
+            "woman:Female_Adult_01,Female_Casual_01,Female_Adult_02" \
+            "guard:Male_Adult_02,Male_Adult_03,Male_Adult_01" \
+            "kid:Male_Child_01,Male_Child_02,Male_Adult_02" \
+            "biker:Male_Adult_03,Male_Adult_04,Male_Casual_01,Male_Adult_01" \
+            "boss:Male_Adult_04,Male_Adult_05,Male_Adult_02"; do
+            n=${line%%:*}
+            ids=${line#*:}
             mkdir -p "game/$n"
-            cp "$(find rb -name "${id}_facial.fbx" | head -n 1)" "game/$n/model.fbx"
-            find rb -path "*/$id/*" \( -name "*_color.tga" -o -name "*_normal.tga" \) -exec cp {} "game/$n/" \;
-            ls -l "game/$n"
+            ok=""
+            IFS=','; for id in $ids; do
+              f=$(find rb -name "${id}_facial.fbx" | head -n 1)
+              if [ -n "$f" ]; then
+                cp "$f" "game/$n/model.fbx"
+                find rb -path "*/$id/*" \( -name "*_color.tga" -o -name "*_normal.tga" \) -exec cp {} "game/$n/" \;
+                ok="$id"
+                break
+              fi
+            done; unset IFS
+            echo "$n -> ${ok:-FAILED}"
           done
+          cp -r game/man game/_fallback
 
       # ---------- PART 4: check and export ----------
       - name: Check scripts
