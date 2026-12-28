@@ -120,7 +120,31 @@ jobs:
           var time = 0.0
           var push_pos = Vector3.ZERO
           var push_vel = Vector3.ZERO
-          var guard = {}
+          var act = {}
+          var touches = {}
+          var shapes = []
+          var face = {}
+          var P = {}
+          var F = {}
+          var R = Vector3.ZERO
+          var reach = []
+          var fall = 0.0
+          var combo = 0
+          var last_time = -9.0
+          var slow = 0.0
+          var shake = 0.0
+          var zoom = 0.0
+          var flash: ColorRect
+          var pop: Label
+          var voice: AudioStreamPlayer
+          const FACE = {"blink": "eyeblink", "squint": "eyesquint", "open": "jawopen", "frown": "mouthfrown",
+              "angry": "browdown", "worry": "browinnerup", "wide": "eyewide"}
+          const ALIAS = {"Hips": ["Hips", "Pelvis"], "LeftShoulder": ["LeftShoulder", "L Clavicle"],
+              "LeftArm": ["LeftArm", "L UpperArm"], "LeftForeArm": ["LeftForeArm", "L Forearm"],
+              "LeftHand": ["LeftHand", "L Hand"], "LeftUpLeg": ["LeftUpLeg", "L Thigh"],
+              "LeftLeg": ["LeftLeg", "L Calf"], "LeftFoot": ["LeftFoot", "L Foot"], "LeftToe": ["LeftToeBase", "L Toe0"]}
+          const CLIPS = {"face": [3.2, "SLAP!"], "head": [2.7, "BONK!"], "belly": [3.1, "OOF!"], "chest": [2.8, "UGH!"],
+              "back": [2.5, "AAH!"], "arm": [2.6, "OW!"], "leg": [2.9, "OUCH!"], "pinch": [2.5, "HEY!"], "fall": [4.4, "K.O.!"]}
           var btn_finger = -1
           var labels = []
           var rotate_btn: Label
@@ -132,7 +156,7 @@ jobs:
               env.background_color = Color(0.16, 0.17, 0.19)
               env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
               env.ambient_light_color = Color(0.55, 0.55, 0.6)
-              env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+              env.tonemap_mode = Environment.TONE_MAPPER_ACES
               var we = WorldEnvironment.new()
               we.environment = env
               add_child(we)
@@ -177,6 +201,7 @@ jobs:
               sound.stream = wav
               sound.max_polyphony = 4
               add_child(sound)
+              setup_fx()
               load_model(0)
 
           func make_label(ui, text) -> Label:
@@ -212,97 +237,6 @@ jobs:
               var to = (target - pos(n)).normalized()
               turn(n, from.cross(to), from.angle_to(to) * weight)
 
-          func load_model(index: int):
-              current = index
-              if body:
-                  rig.remove_child(body)
-                  body.queue_free()
-                  body = null
-              skel = null
-              bones = {}
-              guard = {}
-              var packed = load("res://%s.glb" % MODELS[index])
-              body = packed.instantiate()
-              rig.rotation = Vector3.ZERO
-              rig.position = Vector3.ZERO
-              yaw = 0.0
-              rig.add_child(body)
-              for p in body.find_children("*", "AnimationPlayer", true, false):
-                  p.queue_free()
-              var found = body.find_children("*", "Skeleton3D", true, false)
-              if found.is_empty():
-                  return
-              skel = found[0]
-              skel.reset_bone_poses()
-              for n in SETUP:
-                  for i in skel.get_bone_count():
-                      if skel.get_bone_name(i).ends_with(n):
-                          bones[n] = {"i": i, "a": Vector3.ZERO, "v": Vector3.ZERO}
-                          break
-              if not bones.has("Head") or not bones.has("LeftFoot"):
-                  skel = null
-                  return
-              var lo = min(pos("LeftFoot").y, pos("RightFoot").y)
-              var k = 1.48 / max(pos("Head").y - lo, 0.001)
-              body.scale *= k
-              body.position = Vector3(-pos("Hips").x, 0, 0)
-              body.position.y = 0.09 - min(pos("LeftFoot").y, pos("RightFoot").y)
-              for side in ["Left", "Right"]:
-                  var out = sign(pos(side + "Arm").x)
-                  aim(side + "Arm", side + "ForeArm", pos(side + "Arm") + Vector3(out * 0.22, -1, 0), 1.0)
-                  aim(side + "ForeArm", side + "Hand", pos(side + "ForeArm") + Vector3(out * 0.08, -1, 0.18), 1.0)
-              for n in bones:
-                  bones[n].base = skel.get_bone_pose_rotation(bones[n].i)
-
-          func _process(delta):
-              var dt = min(delta, 0.033)
-              time += dt
-              var size = get_viewport().get_visible_rect().size
-              for i in labels.size():
-                  labels[i].position = Vector2(size.x / 2 - 200 + i * 205, 50)
-                  labels[i].size = Vector2(195, 70)
-                  labels[i].modulate.a = 1.0 if i == current else 0.45
-              rotate_btn.size = Vector2(200, 100)
-              rotate_btn.position = size - Vector2(225, 140)
-              if skel == null:
-                  return
-              push_vel += (-45.0 * push_pos - 9.0 * push_vel) * dt
-              push_pos += push_vel * dt
-              rig.position = push_pos
-              for n in bones:
-                  var b = bones[n]
-                  var s = SETUP[n]
-                  b.v += (-s[0] * b.a - s[1] * b.v) * dt
-                  b.a = (b.a + b.v * dt).limit_length(0.9)
-                  skel.set_bone_pose_rotation(b.i, b.base)
-              var breath = sin(time * 1.7) * 0.018
-              for n in SETUP:
-                  if not bones.has(n):
-                      continue
-                  var a: Vector3 = bones[n].a
-                  turn(n, a, a.length())
-              if bones.has("Spine1"):
-                  turn("Spine1", rig.global_basis.x, -breath)
-              if bones.has("Neck"):
-                  turn("Neck", Vector3.UP, sin(time * 0.6) * 0.05)
-              apply_guard(dt)
-
-          # after a hit, the nearer hand comes up to the sore spot
-          func apply_guard(dt):
-              if guard.is_empty():
-                  return
-              guard.t += dt
-              var w = smoothstep(0.18, 0.45, guard.t) * (1.0 - smoothstep(1.3, 1.9, guard.t))
-              if guard.t > 1.9:
-                  guard = {}
-                  return
-              var s = guard.side
-              var target: Vector3 = skel.global_transform * (skel.get_bone_global_pose(bones[guard.bone].i) * guard.local)
-              target += rig.global_basis.z * 0.08
-              for step in 4:
-                  aim(s + "ForeArm", s + "Hand", target, w * 0.8)
-                  aim(s + "Arm", s + "Hand", target, w * 0.5)
-
           func find_hit(screen: Vector2) -> Dictionary:
               if skel == null:
                   return {}
@@ -312,10 +246,7 @@ jobs:
               var best_t = 100.0
               for n in bones:
                   var a = pos(n)
-                  var kids = skel.get_bone_children(bones[n].i)
-                  var b = a if kids.is_empty() else skel.global_transform * skel.get_bone_global_pose(kids[0]).origin
-                  if n == "Head":
-                      b = a + Vector3.UP * 0.16
+                  var b = seg_end(n)
                   var c = Geometry3D.get_closest_points_between_segments(from, from + dir * 10.0, a, b)
                   var t = from.distance_to(c[0])
                   if c[0].distance_to(c[1]) < SETUP[n][2] and t < best_t:
@@ -327,66 +258,517 @@ jobs:
               if bones.has(n):
                   bones[n].v += axis.normalized() * power
 
-          func slap(hit: Dictionary, screen: Vector2, swipe: Vector2):
+          func setup_fx():
+              var ui = labels[0].get_parent()
+              flash = ColorRect.new()
+              flash.color = Color(0.8, 0.0, 0.0, 0.0)
+              flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+              ui.add_child(flash)
+              pop = Label.new()
+              pop.add_theme_font_size_override("font_size", 90)
+              pop.add_theme_color_override("font_color", Color(1, 0.85, 0.2))
+              pop.add_theme_color_override("font_outline_color", Color.BLACK)
+              pop.add_theme_constant_override("outline_size", 16)
+              pop.modulate.a = 0.0
+              ui.add_child(pop)
+              voice = AudioStreamPlayer.new()
+              add_child(voice)
+
+          func find_bone(key: String) -> int:
+              var base = key.replace("Right", "Left")
+              for i in skel.get_bone_count():
+                  var bone_name = skel.get_bone_name(i).replace("_", " ")
+                  for a in ALIAS.get(base, [base]):
+                      var want: String = a
+                      if key.begins_with("Right"):
+                          want = a.replace("Left", "Right").replace("L ", "R ")
+                      if bone_name.ends_with(want):
+                          return i
+              return -1
+
+          func small_texture(path: String) -> Texture2D:
+              var tex: Texture2D = load(path)
+              var img = tex.get_image()
+              if img == null or img.is_compressed():
+                  return tex
+              img.resize(1024, 1024)
+              img.generate_mipmaps()
+              return ImageTexture.create_from_image(img)
+
+          # textures are matched by material name; face shapes by ARKit name
+          func dress(mi: MeshInstance3D, folder: String):
+              var mesh = mi.mesh
+              for s in mesh.get_surface_count():
+                  var old = mesh.surface_get_material(s)
+                  if old == null:
+                      continue
+                  var base = "res://%s/%s" % [folder, old.resource_name]
+                  print("material: ", old.resource_name, " texture: ", ResourceLoader.exists(base + "_color.tga"))
+                  if not ResourceLoader.exists(base + "_color.tga"):
+                      continue
+                  var m = StandardMaterial3D.new()
+                  m.albedo_texture = small_texture(base + "_color.tga")
+                  m.roughness = 0.7
+                  if ResourceLoader.exists(base + "_normal.tga"):
+                      m.normal_enabled = true
+                      m.normal_texture = small_texture(base + "_normal.tga")
+                  if old.resource_name.contains("opacity"):
+                      m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+                      m.alpha_scissor_threshold = 0.4
+                      m.cull_mode = BaseMaterial3D.CULL_DISABLED
+                  mi.set_surface_override_material(s, m)
+              if not mesh is ArrayMesh:
+                  return
+              var names = []
+              for i in mesh.get_blend_shape_count():
+                  names.append(String(mesh.get_blend_shape_name(i)).to_lower())
+              var arkit = names.any(func(x): return x.contains("ak_"))
+              var found = {}
+              for i in names.size():
+                  for k in FACE:
+                      if names[i].contains(FACE[k]) and (not arkit or names[i].contains("ak_")):
+                          found[k] = found.get(k, []) + [i]
+              print("face shapes: ", found.keys())
+              if not found.is_empty():
+                  shapes.append([mi, found])
+
+          func load_model(index: int):
+              current = index
+              if body:
+                  rig.remove_child(body)
+                  body.queue_free()
+              skel = null
+              bones = {}
+              shapes = []
+              face = {}
+              act = {}
+              yaw = 0.0
+              combo = 0
+              rig.transform = Transform3D()
+              var folder = MODELS[index]
+              var path = "res://%s.glb" % folder
+              if not ResourceLoader.exists(path):
+                  path = "res://%s/model.fbx" % folder
+              body = load(path).instantiate()
+              rig.add_child(body)
+              for p in body.find_children("*", "AnimationPlayer", true, false):
+                  p.queue_free()
+              for mi in body.find_children("*", "MeshInstance3D", true, false):
+                  dress(mi, folder)
+              var found = body.find_children("*", "Skeleton3D", true, false)
+              if found.is_empty():
+                  return
+              skel = found[0]
+              skel.reset_bone_poses()
+              for key in SETUP:
+                  var i = find_bone(key)
+                  if i >= 0:
+                      bones[key] = {"i": i, "a": Vector3.ZERO, "v": Vector3.ZERO}
+              if not (bones.has("Head") and bones.has("LeftFoot") and bones.has("RightFoot")):
+                  push_error("SCRIPT ERROR: bones not found in " + path)
+                  skel = null
+                  return
+              var toe = find_bone("LeftToe")
+              if toe >= 0 and (skel.global_transform * skel.get_bone_global_pose(toe).origin).z < pos("LeftFoot").z:
+                  body.rotate_y(PI)
+              var low = min(pos("LeftFoot").y, pos("RightFoot").y)
+              body.scale *= 1.48 / max(pos("Head").y - low, 0.001)
+              body.position = Vector3(-pos("Hips").x, 0, -pos("Hips").z)
+              body.position.y = 0.09 - min(pos("LeftFoot").y, pos("RightFoot").y)
+              for side in ["Left", "Right"]:
+                  var out = 1.0 if side == "Left" else -1.0
+                  aim(side + "Arm", side + "ForeArm", pos(side + "Arm") + Vector3(out * 0.2, -1, 0), 1.0)
+                  aim(side + "ForeArm", side + "Hand", pos(side + "ForeArm") + Vector3(out * 0.08, -1, 0.18), 1.0)
+              for n in bones:
+                  bones[n].base = skel.get_bone_pose_rotation(bones[n].i)
+              for n in bones:
+                  bones[n].g = skel.get_bone_global_pose(bones[n].i).basis.orthonormalized()
+
+          func seg_end(n: String) -> Vector3:
+              if n == "Head":
+                  return pos(n) + Vector3.UP * 0.2
+              if n.ends_with("Hand"):
+                  return pos(n) + (pos(n) - pos(n.replace("Hand", "ForeArm"))).normalized() * 0.16
+              if n.ends_with("Foot"):
+                  return pos(n) + rig.global_basis.z * 0.15
+              for pair in [["Hips", "Spine"], ["Spine2", "Neck"], ["Spine1", "Spine2"], ["Spine", "Spine1"], ["Neck", "Head"], ["UpLeg", "Leg"], ["ForeArm", "Hand"], ["Shoulder", "Arm"], ["Leg", "Foot"], ["Arm", "ForeArm"]]:
+                  if n.ends_with(pair[0]):
+                      var next = n.trim_suffix(pair[0]) + pair[1]
+                      return pos(next) if bones.has(next) else pos(n)
+              return pos(n)
+
+          func add(n: String, p := 0.0, y := 0.0, r := 0.0):
+              P[n] = P.get(n, Vector3.ZERO) + Vector3(p, y, r)
+
+          func ease_io(t: float, a: float, b: float, c: float) -> float:
+              return smoothstep(0.0, a, t) * (1.0 - smoothstep(b, c, t))
+
+          func step_leg(side: String, w: float):
+              add(side + "UpLeg", -0.45 * w)
+              add(side + "Leg", 0.7 * w)
+
+          func crouch(w: float):
+              for side in ["Left", "Right"]:
+                  add(side + "UpLeg", -0.45 * w)
+                  add(side + "Leg", 0.9 * w)
+                  add(side + "Foot", -0.45 * w)
+              R.y -= 0.09 * w
+
+          func both_hands(key: String, w: float):
+              reach.append(["Left", key, w])
+              reach.append(["Right", key, w])
+
+          func point(key: String, side: String) -> Vector3:
+              var front = rig.global_basis.z
+              var right = rig.global_basis.x
+              var half = right * (0.06 if side == "Left" else -0.06)
+              if key == "cheek":
+                  return pos("Head") + front * 0.11 + Vector3(-act.dir * 0.08, 0.05, 0)
+              if key == "top":
+                  return pos("Head") + Vector3.UP * 0.19 + front * 0.03 + half
+              if key == "belly":
+                  return pos("Spine") + front * 0.17 + half
+              if key == "chest":
+                  return pos("Spine2") + front * 0.18
+              if key == "knee":
+                  return pos(act.s + "Leg") + front * 0.1
+              var spot: Vector3 = skel.global_transform * (skel.get_bone_global_pose(bones[act.bone].i) * act.local)
+              spot += front * (-0.05 if act.behind else 0.05)
+              if key == "rub":
+                  spot += right * cos(act.t * 15.0) * 0.04 + Vector3.UP * sin(act.t * 15.0) * 0.04
+              return spot
+
+          func acting():
+              var t: float = act.t
+              var d: float = act.dir
+              var s: String = act.s
+              var o = "Right" if s == "Left" else "Left"
+              var sx = 1.0 if s == "Left" else -1.0
+              match act.type:
+                  "face":
+                      var whip = ease_io(t, 0.1, 0.45, 1.3)
+                      add("Head", -0.15 * whip, d * 0.9 * whip, -d * 0.3 * whip)
+                      add("Neck", 0.0, d * 0.4 * whip)
+                      add("Spine2", 0.0, d * 0.35 * whip)
+                      add("Spine1", 0.0, d * 0.2 * whip)
+                      R.z = -0.2 * ease_io(t, 0.25, 1.8, 3.0)
+                      step_leg(s, ease_io(t, 0.15, 0.2, 0.5))
+                      var h = ease_io(t, 0.75, 2.3, 3.0)
+                      var cheek_hand = "Left" if -d * rig.global_basis.x.x > 0 else "Right"
+                      reach.append([cheek_hand, "cheek", h])
+                      add("Head", 0.12 * h, 0.0, d * 0.22 * h)
+                      F.squint = ease_io(t, 0.05, 1.4, 2.0)
+                      F.open = ease_io(t, 0.05, 0.6, 1.0)
+                      F.frown = ease_io(t, 0.8, 2.9, 3.2)
+                      F.angry = ease_io(t, 1.8, 2.9, 3.2)
+                  "head":
+                      var w = ease_io(t, 0.15, 1.8, 2.7)
+                      add("Neck", 0.35 * w)
+                      add("Head", 0.3 * w)
+                      add("Spine2", 0.2 * w)
+                      crouch(0.7 * w)
+                      both_hands("top", w)
+                      F.blink = w
+                      F.frown = w
+                  "belly":
+                      var w = ease_io(t, 0.18, 2.2, 3.1)
+                      add("Spine", 0.4 * w)
+                      add("Spine1", 0.35 * w + sin(t * 13.0) * 0.07 * w)
+                      add("Spine2", 0.2 * w)
+                      add("Head", -0.2 * w)
+                      crouch(w)
+                      R.z = -0.12 * w
+                      both_hands("belly", w)
+                      F.squint = w
+                      F.open = 0.7 * w
+                      F.worry = w
+                  "chest":
+                      var w = ease_io(t, 0.12, 0.5, 1.5)
+                      add("Spine1", -0.3 * w)
+                      add("Spine2", -0.3 * w)
+                      add("Head", 0.3 * w)
+                      add("LeftArm", -0.7 * w, 0.0, 0.7 * w)
+                      add("RightArm", -0.7 * w, 0.0, -0.7 * w)
+                      R.z = -0.35 * ease_io(t, 0.3, 1.7, 2.8)
+                      step_leg("Left", ease_io(t, 0.15, 0.2, 0.45))
+                      step_leg("Right", ease_io(t - 0.35, 0.15, 0.2, 0.45))
+                      var h = ease_io(t, 0.9, 2.1, 2.8)
+                      add("Spine2", sin(t * 8.0) * 0.07 * h)
+                      reach.append([s, "chest", h])
+                      F.wide = w
+                      F.open = max(w, 0.35 * h)
+                      F.frown = h
+                  "back":
+                      var w = ease_io(t, 0.12, 1.5, 2.5)
+                      add("Spine", -0.3 * w)
+                      add("Spine1", -0.3 * w)
+                      add("Head", -0.25 * w)
+                      R.z = 0.18 * w
+                      reach.append([s, "spot", w])
+                      F.open = w
+                      F.squint = w
+                  "arm":
+                      var w = ease_io(t, 0.08, 1.1, 1.7)
+                      add(s + "Arm", -0.3 * w, 0.0, sx * w)
+                      add(s + "ForeArm", (-1.0 + sin(t * 30.0) * 0.45) * w)
+                      add(s + "Hand", sin(t * 34.0) * 0.7 * w)
+                      add("Head", 0.15 * w, sx * 0.45 * w)
+                      var h = ease_io(t, 1.0, 2.0, 2.6)
+                      reach.append([o, "spot", h])
+                      R.y = 0.05 * ease_io(t, 0.08, 0.1, 0.3)
+                      F.open = w
+                      F.squint = w
+                      F.frown = h
+                  "leg":
+                      var w = ease_io(t, 0.18, 2.1, 2.9)
+                      add(s + "UpLeg", -1.1 * w)
+                      add(s + "Leg", 1.7 * w)
+                      add(o + "Leg", 0.15 * w)
+                      R.y = absf(sin(t * 8.0)) * 0.1 * w
+                      add("Spine", 0.35 * w)
+                      add("Head", 0.15 * w)
+                      add(o + "Arm", 0.0, 0.0, -sx * w)
+                      reach.append([s, "knee", w])
+                      F.squint = w
+                      F.open = 0.8 * w
+                      F.worry = w
+                  "pinch":
+                      var w = ease_io(t, 0.07, 0.5, 1.2)
+                      var away = -sx
+                      add("Spine1", 0.0, 0.0, -away * 0.25 * w)
+                      add("LeftShoulder", 0.0, 0.0, 0.3 * w)
+                      add("RightShoulder", 0.0, 0.0, -0.3 * w)
+                      R.x = away * 0.1 * w
+                      R.y = 0.09 * ease_io(t, 0.08, 0.12, 0.35)
+                      var h = ease_io(t, 0.5, 1.9, 2.5)
+                      add("Head", 0.25 * h, -away * 0.4 * h)
+                      var rubber = o if act.bone.contains("Arm") or act.bone.contains("Hand") else s
+                      reach.append([rubber, "rub", h])
+                      F.wide = ease_io(t, 0.05, 0.25, 0.5)
+                      F.open = w
+                      F.angry = h
+                      F.frown = h
+                  "fall":
+                      fall = ease_io(t, 0.6, 2.6, 4.2)
+                      var flail = ease_io(t, 0.2, 0.7, 1.7)
+                      add("LeftArm", -0.5 * flail, 0.0, (2.0 + sin(t * 20.0) * 0.2) * flail)
+                      add("RightArm", -0.5 * flail, 0.0, -(2.0 + sin(t * 23.0) * 0.2) * flail)
+                      add("LeftUpLeg", -0.5 * flail)
+                      add("RightUpLeg", -0.3 * flail)
+                      both_hands("top", ease_io(t, 1.4, 2.4, 3.1))
+                      var up = ease_io(t - 2.6, 0.5, 0.8, 1.7)
+                      add("Spine", 0.6 * up)
+                      crouch(up)
+                      F.blink = ease_io(t, 0.6, 2.2, 2.8)
+                      F.open = ease_io(t, 0.1, 1.5, 2.6) * 0.6
+                      F.angry = ease_io(t - 3.0, 0.3, 1.0, 1.4)
+
+          func set_local(n: String, global_basis_wanted: Basis):
+              var i = bones[n].i
+              var parent = skel.get_bone_parent(i)
+              var pb = Basis() if parent < 0 else skel.get_bone_global_pose(parent).basis.orthonormalized()
+              skel.set_bone_pose_rotation(i, (pb.inverse() * global_basis_wanted).get_rotation_quaternion())
+
+          func apply_pose():
+              for n in SETUP:
+                  if not bones.has(n):
+                      continue
+                  var anchor = "Hips" if n.ends_with("UpLeg") else ("Spine2" if n.ends_with("Shoulder") else "")
+                  if anchor != "" and bones.has(anchor):
+                      var now = skel.get_bone_global_pose(bones[anchor].i).basis.orthonormalized()
+                      set_local(n, now * bones[anchor].g.inverse() * bones[n].g)
+                  var a: Vector3 = bones[n].a
+                  turn(n, a, a.length())
+                  if P.has(n):
+                      turn(n, rig.global_basis.x, P[n].x)
+                      turn(n, Vector3.UP, P[n].y)
+                      turn(n, rig.global_basis.z, P[n].z)
+
+          func apply_hands():
+              for r in reach:
+                  var side: String = r[0]
+                  var w: float = r[2]
+                  if w < 0.01 or not bones.has(side + "Hand"):
+                      continue
+                  var upper = bones[side + "Arm"].i
+                  var lower = bones[side + "ForeArm"].i
+                  var before_upper = skel.get_bone_pose_rotation(upper)
+                  var before_lower = skel.get_bone_pose_rotation(lower)
+                  var target = point(r[1], side)
+                  turn(side + "ForeArm", rig.global_basis.x, -1.5)
+                  for i in 6:
+                      aim(side + "ForeArm", side + "Hand", target, 0.8)
+                      aim(side + "Arm", side + "Hand", target, 0.7)
+                  skel.set_bone_pose_rotation(upper, before_upper.slerp(skel.get_bone_pose_rotation(upper), w))
+                  skel.set_bone_pose_rotation(lower, before_lower.slerp(skel.get_bone_pose_rotation(lower), w))
+
+          func _process(delta):
+              var real = delta / max(Engine.time_scale, 0.01)
+              var dt = min(delta, 0.033)
+              time += dt
+              slow -= real
+              if slow <= 0.0:
+                  Engine.time_scale = 1.0
+              var size = get_viewport().get_visible_rect().size
+              for i in labels.size():
+                  labels[i].position = Vector2(size.x / 2 - 200 + i * 205, 50)
+                  labels[i].size = Vector2(195, 70)
+                  labels[i].modulate.a = 1.0 if i == current else 0.45
+              rotate_btn.size = Vector2(200, 100)
+              rotate_btn.position = size - Vector2(225, 140)
+              flash.size = size
+              flash.color.a = move_toward(flash.color.a, 0.0, real * 1.2)
+              pop.position = Vector2(size.x * 0.5 - pop.size.x * 0.5, 140)
+              pop.modulate.a = move_toward(pop.modulate.a, 0.0, real * 0.8)
+              shake = move_toward(shake, 0.0, real * 0.15)
+              zoom = move_toward(zoom, 0.0, real * 2.5)
+              cam.h_offset = randf_range(-shake, shake)
+              cam.v_offset = randf_range(-shake, shake)
+              cam.fov = 35.0 - zoom * 6.0
+              if skel == null:
+                  return
+              for k in touches:
+                  var touch = touches[k]
+                  touch.time += real
+                  if not touch.used and touch.time > 0.45 and not find_hit(touch.pos).is_empty():
+                      touch.used = true
+                      touch_hit(touch.pos, Vector2.ZERO, "pinch")
+              P = {}
+              F = {}
+              R = Vector3.ZERO
+              reach = []
+              fall = 0.0
+              for n in bones:
+                  var b = bones[n]
+                  b.v += (-SETUP[n][0] * b.a - SETUP[n][1] * b.v) * dt
+                  b.a = (b.a + b.v * dt).limit_length(0.9)
+                  skel.set_bone_pose_rotation(b.i, b.base)
+              push_vel += (-45.0 * push_pos - 9.0 * push_vel) * dt
+              push_pos += push_vel * dt
+              add("Spine1", -sin(time * 1.8) * 0.025)
+              add("Spine", 0.0, 0.0, sin(time * 0.8) * 0.02)
+              if fmod(time, 3.6) < 0.14:
+                  F.blink = 1.0
+              if not act.is_empty():
+                  act.t += dt
+                  if act.t > CLIPS[act.type][0]:
+                      act = {}
+              if act.is_empty():
+                  var watching = false
+                  for k in touches:
+                      var at: Vector2 = touches[k].pos
+                      add("Head", (at.y / size.y - 0.35) * 0.7, (at.x / size.x - 0.5) * 0.9)
+                      F.worry = 1.0
+                      F.wide = 0.6
+                      watching = true
+                      break
+                  if not watching:
+                      add("Head", 0.0, sin(time * 0.55) * 0.14)
+              else:
+                  acting()
+              var turned = Basis(Vector3.UP, yaw)
+              rig.basis = turned * Basis(Vector3.RIGHT, -1.45 * fall)
+              rig.position = push_pos + turned * (R + Vector3(0, 0.14 * fall, 0))
+              cam.position = Vector3(0, 0.95, 3.4).lerp(Vector3(0, 2.8, 2.3), fall)
+              cam.look_at(Vector3(0, 0.95, 0).lerp(turned * Vector3(0, 0.1, -0.8), fall))
+              apply_pose()
+              apply_hands()
+              for k in FACE:
+                  face[k] = move_toward(face.get(k, 0.0), F.get(k, 0.0), dt * 10.0)
+              for item in shapes:
+                  for k in item[1]:
+                      for i in item[1][k]:
+                          item[0].set_blend_shape_value(i, face[k])
+
+          func grunt(base: float, length: float) -> AudioStreamWAV:
+              var count = int(22050 * length)
+              var data = PackedByteArray()
+              data.resize(count * 2)
+              var phase = 0.0
+              for i in count:
+                  var u = float(i) / count
+                  phase += TAU * base * (1.3 - 0.55 * u) / 22050.0
+                  var v = sin(phase) + 0.7 * sin(2 * phase) + 0.8 * sin(3 * phase) + 0.5 * sin(4 * phase) + 0.25 * sin(6 * phase)
+                  data.encode_s16(i * 2, int(v * sin(PI * pow(u, 0.4)) * 6500))
+              var wav = AudioStreamWAV.new()
+              wav.format = AudioStreamWAV.FORMAT_16_BITS
+              wav.mix_rate = 22050
+              wav.data = data
+              return wav
+
+          func slap(hit: Dictionary, screen: Vector2, swipe: Vector2, kind: String):
               var n: String = hit.bone
-              var side = 1.0 if screen.x < get_viewport().get_visible_rect().size.x / 2 else -1.0
-              var force = Vector3(side, 0, -0.8)
-              if swipe.length() > 4.0:
-                  force = Vector3(swipe.x, -swipe.y, 0).normalized() + Vector3(0, 0, -0.5)
-              force = (cam.global_basis * force).normalized()
+              var size = get_viewport().get_visible_rect().size
+              var d = 1.0 if screen.x < size.x / 2 else -1.0
+              if abs(swipe.x) > 2.0:
+                  d = sign(swipe.x)
+              var force = (cam.global_basis * Vector3(d, 0, -0.8)).normalized()
+              var behind = rig.global_basis.z.dot(hit.dir) > 0.0
               var lever = hit.point - pos(n)
               if lever.length() < 0.05:
                   lever = Vector3.UP * 0.1
-              var axis = lever.cross(force)
-              var front = rig.global_basis.z
-              var right = rig.global_basis.x
-              var from_front = -1.0 if front.dot(force) < 0 else 1.0
-              if n in ["Head", "Neck"]:
-                  kick("Head", axis, 6.0)
-                  kick("Neck", axis, 3.0)
-                  kick("Head", Vector3.UP * sign(force.x), 4.0)
-                  kick("Spine2", axis, 1.2)
-              elif n.begins_with("Spine") or n == "Hips":
-                  kick("Spine", right * from_front, 2.0)
-                  kick("Spine1", axis, 2.0)
-                  kick("Spine2", axis, 1.5)
-                  kick("Head", right * -from_front, 3.0)
-                  if n == "Hips" or n == "Spine":
-                      kick("Spine", right, 2.5)
-                      kick("LeftLeg", right, 1.5)
-                      kick("RightLeg", right, 1.5)
-              elif n.ends_with("Leg") or n.ends_with("Foot"):
-                  var s = "Left" if n.begins_with("Left") else "Right"
-                  kick(s + "UpLeg", axis, 2.5)
-                  kick(s + "Leg", right, 6.0)
-                  kick("Spine", front.cross(Vector3.UP) * sign(pos(n).x), 1.0)
-                  push_vel.y -= 0.35
-              else:
-                  var s = "Left" if n.begins_with("Left") else "Right"
-                  kick(n, axis, 8.0)
-                  kick(s + "Arm", axis, 3.0)
-                  kick(s + "Shoulder", axis, 2.0)
-                  kick("Spine2", axis, 0.8)
-                  kick("Head", Vector3.UP * sign(pos(n).x), 1.5)
-              push_vel += Vector3(force.x, 0, force.z) * (0.15 if n.ends_with("Hand") else 0.45)
-              var hand = "Left"
-              if pos("RightHand").distance_to(hit.point) < pos("LeftHand").distance_to(hit.point):
-                  hand = "Right"
-              if n.contains("Arm") or n.contains("Hand") or n.contains("Shoulder"):
-                  hand = "Right" if n.begins_with("Left") else "Left"
-              guard = {}
-              if not n.ends_with("Foot") and not n.ends_with("Leg") and bones.has(hand + "Hand"):
-                  var g = skel.get_bone_global_pose(bones[n].i)
-                  guard = {"t": 0.0, "side": hand, "bone": n, "local": g.affine_inverse() * (skel.global_transform.affine_inverse() * hit.point)}
+              var power = 2.0 if kind == "pinch" else (8.0 if kind == "slap" else 5.0)
+              kick(n, lever.cross(force), power)
+              kick("Spine2", lever.cross(force), power * 0.25)
+              shake = 0.006 * power
+              Input.vibrate_handheld(int(12 * power))
               sound.pitch_scale = randf_range(0.85, 1.15)
               sound.play()
-              Input.vibrate_handheld(40)
+              var now = Time.get_ticks_msec() / 1000.0
+              if kind != "pinch":
+                  combo = combo + 1 if now - last_time < 2.2 else 1
+                  last_time = now
+              if not act.is_empty() and act.type == "fall":
+                  return
+              var type = "arm"
+              if kind == "pinch":
+                  type = "pinch"
+              elif combo >= 4:
+                  type = "fall"
+                  combo = 0
+              elif n == "Head" or n == "Neck":
+                  type = "head" if hit.point.y > pos("Head").y + 0.12 else "face"
+              elif n == "Hips" or n == "Spine":
+                  type = "back" if behind else "belly"
+              elif n.begins_with("Spine") or n.ends_with("Shoulder"):
+                  type = "back" if behind else "chest"
+              elif n.ends_with("Leg") or n.ends_with("Foot"):
+                  type = "leg"
+              var s = "Left" if (hit.point - pos("Hips")).dot(rig.global_basis.x) > 0 else "Right"
+              if n.begins_with("Left") or n.begins_with("Right"):
+                  s = "Left" if n.begins_with("Left") else "Right"
+              var world = skel.global_transform.affine_inverse() * hit.point
+              var local = skel.get_bone_global_pose(bones[n].i).affine_inverse() * world
+              act = {"type": type, "t": 0.0, "dir": d, "s": s, "bone": n, "local": local, "behind": behind}
+              push_vel += Vector3(d * 0.5, 0, -0.3 if not behind else 0.3) * (power / 8.0)
+              pop.text = CLIPS[type][1]
+              pop.reset_size()
+              pop.modulate.a = 1.0
+              if kind != "pinch":
+                  flash.color.a = 0.04 * power
+                  zoom = power / 8.0
+              if kind == "slap" or type == "fall":
+                  Engine.time_scale = 0.35
+                  slow = 0.22
+              voice.stream = grunt(130.0 if current == 0 else 250.0, 0.75 if type == "fall" else 0.35)
+              voice.pitch_scale = randf_range(0.92, 1.1)
+              voice.play()
+
+          func touch_hit(screen: Vector2, swipe: Vector2, kind: String):
+              var hit = find_hit(screen)
+              if hit:
+                  slap(hit, screen, swipe, kind)
 
           func _input(event):
               if event is InputEventScreenTouch:
                   if not event.pressed:
                       if event.index == btn_finger:
                           btn_finger = -1
+                      if touches.has(event.index):
+                          var released = touches[event.index]
+                          touches.erase(event.index)
+                          if not released.used:
+                              touch_hit(event.position, Vector2.ZERO, "tap")
                       return
                   for i in labels.size():
                       if labels[i].get_global_rect().has_point(event.position):
@@ -395,23 +777,37 @@ jobs:
                   if rotate_btn.get_global_rect().has_point(event.position):
                       btn_finger = event.index
                       return
-                  var hit = find_hit(event.position)
-                  if hit:
-                      slap(hit, event.position, Vector2.ZERO)
+                  var touch = {"pos": event.position, "start": event.position, "time": 0.0, "used": false}
+                  for k in touches:
+                      var other = touches[k]
+                      if not other.used and other.pos.distance_to(event.position) < 260.0:
+                          other.used = true
+                          touch.used = true
+                          touch_hit((other.pos + event.position) / 2.0, Vector2.ZERO, "pinch")
+                          break
+                  touches[event.index] = touch
               elif event is InputEventScreenDrag:
                   if event.index == btn_finger:
                       yaw += event.relative.x * 0.012
-                      rig.rotation.y = yaw
-                  elif event.velocity.length() > 900.0 and Time.get_ticks_msec() - get_meta("last", 0) > 250:
-                      var hit = find_hit(event.position)
-                      if hit:
-                          set_meta("last", Time.get_ticks_msec())
-                          slap(hit, event.position, event.relative)
+                  elif touches.has(event.index):
+                      var touch = touches[event.index]
+                      touch.pos = event.position
+                      if not touch.used and touch.pos.distance_to(touch.start) > 45.0 and event.velocity.length() > 600.0:
+                          var at = event.position if not find_hit(event.position).is_empty() else touch.start
+                          if not find_hit(at).is_empty():
+                              touch.used = true
+                              touch_hit(at, event.relative, "slap")
           EOF
-          BASE="https://raw.githubusercontent.com/mrdoob/three.js/r170/examples/models/gltf"
-          for pair in man:Xbot woman:Michelle; do
-            name=${pair%:*}
-            if [ -f "$name.glb" ]; then cp "$name.glb" game/; else curl -fL --retry 3 -o "game/$name.glb" "$BASE/${pair#*:}.glb"; fi
+          git clone --depth 1 --filter=blob:none --no-checkout https://github.com/microsoft/Microsoft-Rocketbox rb
+          git -C rb sparse-checkout set --no-cone '**/Male_Adult_01/**' '**/Female_Adult_01/**'
+          git -C rb checkout
+          for pair in man:Male_Adult_01 woman:Female_Adult_01; do
+            n=${pair%:*}; id=${pair#*:}
+            if [ -f "$n.glb" ]; then cp "$n.glb" game/; continue; fi
+            mkdir -p "game/$n"
+            cp "$(find rb -name "${id}_facial.fbx" | head -n 1)" "game/$n/model.fbx"
+            find rb -path "*/$id/*" \( -name "*_color.tga" -o -name "*_normal.tga" \) -exec cp {} "game/$n/" \;
+            ls -l "game/$n"
           done
 
       # ---------- PART 4: check and export ----------
