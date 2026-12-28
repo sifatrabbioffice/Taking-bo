@@ -102,7 +102,7 @@ jobs:
           cat > game/main.gd <<'EOF'
           extends Node3D
 
-          const MODELS = ["man", "woman"]
+          const MODELS = ["man", "woman", "guard"]
           # bone: stiffness, damping, hit radius (m)
           const SETUP = {"Hips": [120.0, 12.0, 0.15], "Spine": [110.0, 10.0, 0.14], "Spine1": [110.0, 10.0, 0.15],
               "Spine2": [100.0, 10.0, 0.16], "Neck": [90.0, 8.0, 0.07], "Head": [75.0, 7.0, 0.13],
@@ -138,13 +138,13 @@ jobs:
           var flash: ColorRect
           var pop: Label
           var voice: AudioStreamPlayer
-          const FACE = {"blink": "eyeblink", "squint": "eyesquint", "open": "jawopen", "frown": "mouthfrown",
+          var FACE = {"blink": "eyeblink", "squint": "eyesquint", "open": "jawopen", "frown": "mouthfrown",
               "angry": "browdown", "worry": "browinnerup", "wide": "eyewide"}
           const ALIAS = {"Hips": ["Hips", "Pelvis"], "LeftShoulder": ["LeftShoulder", "L Clavicle"],
               "LeftArm": ["LeftArm", "L UpperArm"], "LeftForeArm": ["LeftForeArm", "L Forearm"],
               "LeftHand": ["LeftHand", "L Hand"], "LeftUpLeg": ["LeftUpLeg", "L Thigh"],
               "LeftLeg": ["LeftLeg", "L Calf"], "LeftFoot": ["LeftFoot", "L Foot"], "LeftToe": ["LeftToeBase", "L Toe0"]}
-          const CLIPS = {"face": [3.2, "SLAP!"], "head": [2.7, "BONK!"], "belly": [3.1, "OOF!"], "chest": [2.8, "UGH!"],
+          var CLIPS = {"face": [3.2, "SLAP!"], "head": [2.7, "BONK!"], "belly": [3.1, "OOF!"], "chest": [2.8, "UGH!"],
               "back": [2.5, "AAH!"], "arm": [2.6, "OW!"], "leg": [2.9, "OUCH!"], "pinch": [2.5, "HEY!"], "fall": [4.4, "K.O.!"]}
           var btn_finger = -1
           var labels = []
@@ -152,30 +152,66 @@ jobs:
           var sound: AudioStreamPlayer
 
           func _ready():
+              var haze = Color(0.62, 0.54, 0.44)
               var env = Environment.new()
               env.background_mode = Environment.BG_COLOR
-              env.background_color = Color(0.16, 0.17, 0.19)
+              env.background_color = haze
               env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-              env.ambient_light_color = Color(0.55, 0.55, 0.6)
+              env.ambient_light_color = Color(0.68, 0.61, 0.52)
+              env.ambient_light_energy = 0.85
+              env.fog_enabled = true
+              env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+              env.fog_light_color = haze
+              env.fog_density = 0.045
+              env.fog_aerial_perspective = 0.35
               env.tonemap_mode = Environment.TONE_MAPPER_ACES
               var we = WorldEnvironment.new()
               we.environment = env
               add_child(we)
-              for l in [[Vector3(-45, -30, 0), 1.0, true], [Vector3(-20, 60, 0), 0.4, false], [Vector3(-30, 170, 0), 0.6, false]]:
+
+              for l in [
+                  [Vector3(-42, -32, 0), 1.35, Color(1.0, 0.90, 0.74), true],
+                  [Vector3(24, 55, 0), 0.45, Color(0.76, 0.82, 0.90), false],
+                  [Vector3(-25, 165, 0), 0.72, Color(0.92, 0.78, 0.60), false]
+              ]:
                   var light = DirectionalLight3D.new()
                   light.rotation_degrees = l[0]
                   light.light_energy = l[1]
-                  light.shadow_enabled = l[2]
-                  light.directional_shadow_max_distance = 8.0
+                  light.light_color = l[2]
+                  light.shadow_enabled = l[3]
+                  light.directional_shadow_max_distance = 10.0
                   add_child(light)
+
               var floor_mesh = MeshInstance3D.new()
               var plane = PlaneMesh.new()
-              plane.size = Vector2(8, 8)
+              plane.size = Vector2(28, 28)
               floor_mesh.mesh = plane
               var fm = StandardMaterial3D.new()
-              fm.albedo_color = Color(0.3, 0.3, 0.32)
+              fm.albedo_color = Color(0.46, 0.40, 0.33)
+              fm.roughness = 0.92
               floor_mesh.material_override = fm
               add_child(floor_mesh)
+
+              var dust = CPUParticles3D.new()
+              var mote = SphereMesh.new()
+              mote.radius = 0.008
+              mote.height = 0.016
+              var mm = StandardMaterial3D.new()
+              mm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+              mm.albedo_color = Color(0.95, 0.88, 0.76, 0.45)
+              mote.material = mm
+              dust.mesh = mote
+              dust.amount = 65
+              dust.lifetime = 6.0
+              dust.preprocess = 3.0
+              dust.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+              dust.emission_box_extents = Vector3(2.6, 1.4, 2.2)
+              dust.position = Vector3(0, 1.0, 0)
+              dust.gravity = Vector3(0.04, 0.01, -0.02)
+              dust.initial_velocity_min = 0.02
+              dust.initial_velocity_max = 0.06
+              add_child(dust)
+
               cam = Camera3D.new()
               cam.fov = 35.0
               cam.position = Vector3(0, 0.95, 3.4)
@@ -212,7 +248,7 @@ jobs:
               b.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
               b.add_theme_font_size_override("font_size", 28)
               var box = StyleBoxFlat.new()
-              box.bg_color = Color(1, 1, 1, 0.14)
+              box.bg_color = Color(0.12, 0.10, 0.08, 0.45)
               box.set_corner_radius_all(30)
               b.add_theme_stylebox_override("normal", box)
               ui.add_child(b)
@@ -309,7 +345,7 @@ jobs:
                       continue
                   var m = StandardMaterial3D.new()
                   m.albedo_texture = small_texture(base + "_color.tga")
-                  m.roughness = 0.7
+                  m.roughness = 0.78
                   if ResourceLoader.exists(base + "_normal.tga"):
                       m.normal_enabled = true
                       m.normal_texture = small_texture(base + "_normal.tga")
@@ -611,10 +647,15 @@ jobs:
               if slow <= 0.0:
                   Engine.time_scale = 1.0
               var size = get_viewport().get_visible_rect().size
+              var count = max(labels.size(), 1)
+              var gap = 12.0
+              var total_w = min(size.x - 40.0, 620.0)
+              var btn_w = (total_w - gap * (count - 1)) / count
+              var start_x = (size.x - total_w) * 0.5
               for i in labels.size():
-                  labels[i].position = Vector2(size.x / 2 - 200 + i * 205, 50)
-                  labels[i].size = Vector2(195, 70)
-                  labels[i].modulate.a = 1.0 if i == current else 0.45
+                  labels[i].position = Vector2(start_x + i * (btn_w + gap), 50)
+                  labels[i].size = Vector2(btn_w, 70)
+                  labels[i].modulate.a = 1.0 if i == current else 0.52
               rotate_btn.size = Vector2(200, 100)
               rotate_btn.position = size - Vector2(225, 140)
               flash.size = size
@@ -646,8 +687,10 @@ jobs:
                   skel.set_bone_pose_rotation(b.i, b.base)
               push_vel += (-45.0 * push_pos - 9.0 * push_vel) * dt
               push_pos += push_vel * dt
-              add("Spine1", -sin(time * 1.8) * 0.025)
-              add("Spine", 0.0, 0.0, sin(time * 0.8) * 0.02)
+              add("Spine1", -sin(time * 1.8) * 0.03)
+              add("Spine2", -sin(time * 1.8 - 0.3) * 0.02)
+              add("Spine", sin(time * 0.65) * 0.015, sin(time * 0.42) * 0.025, sin(time * 0.8) * 0.025)
+              R.y += sin(time * 1.8) * 0.008
               if fmod(time, 3.6) < 0.14:
                   F.blink = 1.0
               if not act.is_empty():
@@ -664,7 +707,7 @@ jobs:
                       watching = true
                       break
                   if not watching:
-                      add("Head", 0.0, sin(time * 0.55) * 0.14)
+                      add("Head", sin(time * 0.7) * 0.025, sin(time * 0.55) * 0.16)
               else:
                   acting()
               var turned = Basis(Vector3.UP, yaw)
@@ -751,7 +794,8 @@ jobs:
               if kind == "slap" or type == "fall":
                   Engine.time_scale = 0.35
                   slow = 0.22
-              voice.stream = grunt(130.0 if current == 0 else 250.0, 0.75 if type == "fall" else 0.35)
+              var pitch = 130.0 if current == 0 else (250.0 if current == 1 else 105.0)
+              voice.stream = grunt(pitch, 0.75 if type == "fall" else 0.35)
               voice.pitch_scale = randf_range(0.92, 1.1)
               voice.play()
 
@@ -898,7 +942,7 @@ jobs:
           var tears = []
           var stars = []
           var burst: CPUParticles3D
-          var tts = ["", ""]
+          var tts = ["", "", ""]
 
           func _ready():
               FACE.merge({"smile": "mouthsmile", "sneer": "nosesneer", "stretch": "mouthstretch", "tongue": "tongueout",
@@ -938,8 +982,8 @@ jobs:
               if DisplayServer.has_feature(DisplayServer.FEATURE_TEXT_TO_SPEECH):
                   for v in DisplayServer.tts_get_voices():
                       if v.language.begins_with("en"):
-                          for i in 2:
-                              if tts[i] == "" or v.name.contains(["Daniel", "Samantha"][i]):
+                          for i in tts.size():
+                              if tts[i] == "" or v.name.contains(["Daniel", "Samantha", "Alex"][i % 3]):
                                   tts[i] = v.id
 
           func drops(color: Color, amount: int, life: float) -> CPUParticles3D:
@@ -1006,7 +1050,8 @@ jobs:
               bubble.reset_size()
               bubble_t = 1.9
               if tts[current] != "":
-                  DisplayServer.tts_speak(bubble.text, tts[current], 80, 0.85 if current == 0 else 1.2, 1.2, 0, true)
+                  var pitch = 0.85 if current == 0 else (1.2 if current == 1 else 0.72)
+                  DisplayServer.tts_speak(bubble.text, tts[current], 80, pitch, 1.2, 0, true)
 
           func start(type: String):
               act = {"type": type, "t": 0.0, "dir": 1.0, "s": "Left", "bone": "Head", "local": Vector3.ZERO, "behind": false}
@@ -1222,9 +1267,9 @@ jobs:
           EOF
 
           git clone --depth 1 --filter=blob:none --no-checkout https://github.com/microsoft/Microsoft-Rocketbox rb
-          git -C rb sparse-checkout set --no-cone '**/Male_Adult_01/**' '**/Female_Adult_01/**'
+          git -C rb sparse-checkout set --no-cone '**/Male_Adult_01/**' '**/Female_Adult_01/**' '**/Male_Adult_02/**'
           git -C rb checkout
-          for pair in man:Male_Adult_01 woman:Female_Adult_01; do
+          for pair in man:Male_Adult_01 woman:Female_Adult_01 guard:Male_Adult_02; do
             n=${pair%:*}; id=${pair#*:}
             if [ -f "$n.glb" ]; then cp "$n.glb" game/; continue; fi
             mkdir -p "game/$n"
