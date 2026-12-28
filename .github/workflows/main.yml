@@ -644,7 +644,7 @@ jobs:
           cat > game/menu.gd <<'EOF'
           extends CanvasLayer
 
-          const ITEMS = [["2.5D", "res://cartoon.tscn"], ["3D", "res://main.tscn"], ["Model", "res://model.tscn"]]
+          const ITEMS = [["2.5D", "res://cartoon.tscn"], ["3D", "res://main.tscn"], ["Model", "res://model.tscn"], ["Man", "res://man.tscn"], ["Woman", "res://woman.tscn"]]
           var buttons = []
           var current = 1
 
@@ -655,7 +655,7 @@ jobs:
                   b.text = item[0]
                   b.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
                   b.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-                  b.add_theme_font_size_override("font_size", 28)
+                  b.add_theme_font_size_override("font_size", 22)
                   var box = StyleBoxFlat.new()
                   box.bg_color = Color(0.2, 0.25, 0.4)
                   box.set_corner_radius_all(20)
@@ -682,29 +682,33 @@ jobs:
 
           var cache = {}
           var targets = []
+          var path = "res://model.glb"
 
           func _ready():
               super()
-              if not ResourceLoader.exists("res://model.glb"):
-                  title.text = "model.glb not found in repo"
+              if not ResourceLoader.exists(path):
+                  title.text = path.get_file() + " not found"
                   return
-              var root = load("res://model.glb").instantiate()
+              var root = load(path).instantiate()
+              add_child(root)
+              for skel in root.find_children("*", "Skeleton3D", true, false):
+                  lower_arms(skel)
               var meshes = root.find_children("*", "MeshInstance3D", true, false)
               if root is MeshInstance3D:
                   meshes.append(root)
               var box = AABB()
-              var list = []
+              var started = false
               for mi in meshes:
-                  var xf: Transform3D = mi.transform
-                  var p = mi.get_parent()
-                  while p != null and p is Node3D:
-                      xf = p.transform * xf
-                      p = p.get_parent()
-                  var b: AABB = xf * mi.get_aabb()
-                  box = b if list.is_empty() else box.merge(b)
-                  list.append([mi, xf])
-              if list.is_empty():
-                  title.text = "No mesh in model.glb"
+                  for s in mi.mesh.get_surface_count():
+                      var data = posed(mi, mi.mesh.surface_get_arrays(s))
+                      for vert in data[0]:
+                          var p: Vector3 = data[2] * vert
+                          if not started:
+                              box = AABB(p, Vector3.ZERO)
+                              started = true
+                          box = box.expand(p)
+              if not started:
+                  title.text = "No mesh in " + path.get_file()
                   return
               var k = 1.75 / max(box.size.y, 0.0001)
               var c = box.get_center()
@@ -719,9 +723,57 @@ jobs:
                       if child is MeshInstance3D:
                           child.queue_free()
 
-              for item in list:
-                  split(item[0], fit * item[1])
+              for mi in meshes:
+                  split(mi, fit)
               root.free()
+
+          func lower_arms(skel: Skeleton3D):
+              var down: Vector3 = (skel.global_basis.inverse() * Vector3.DOWN).normalized()
+              var out: Vector3 = (skel.global_basis.inverse() * Vector3.RIGHT).normalized()
+              for i in skel.get_bone_count():
+                  var n = skel.get_bone_name(i)
+                  if not (n.ends_with("LeftArm") or n.ends_with("RightArm")):
+                      continue
+                  var kids = skel.get_bone_children(i)
+                  if kids.is_empty():
+                      continue
+                  var arm = skel.get_bone_global_pose(i)
+                  var d: Vector3 = (skel.get_bone_global_pose(kids[0]).origin - arm.origin).normalized()
+                  var target = (down + out * sign(d.dot(out)) * 0.2).normalized()
+                  var turned = Basis(Quaternion(d, target)) * arm.basis
+                  var parent = skel.get_bone_global_pose(skel.get_bone_parent(i)).basis
+                  skel.set_bone_pose_rotation(i, (parent.inverse() * turned).get_rotation_quaternion())
+
+          # vertices of a rigged mesh in the lowered-arm pose
+          func posed(mi: MeshInstance3D, a: Array) -> Array:
+              var skel = mi.get_node_or_null(mi.skeleton)
+              var ids_b = a[Mesh.ARRAY_BONES]
+              if mi.skin == null or not skel is Skeleton3D or ids_b == null:
+                  return [a[Mesh.ARRAY_VERTEX], a[Mesh.ARRAY_NORMAL], mi.global_transform]
+              var mats = []
+              for i in mi.skin.get_bind_count():
+                  var bi = mi.skin.get_bind_bone(i)
+                  if bi < 0:
+                      bi = skel.find_bone(mi.skin.get_bind_name(i))
+                  mats.append(skel.global_transform * skel.get_bone_global_pose(bi) * mi.skin.get_bind_pose(i))
+              var verts = a[Mesh.ARRAY_VERTEX]
+              var normals = a[Mesh.ARRAY_NORMAL]
+              var weights = a[Mesh.ARRAY_WEIGHTS]
+              var count = ids_b.size() / verts.size()
+              var out_v = PackedVector3Array()
+              var out_n = PackedVector3Array()
+              for i in verts.size():
+                  var p = Vector3.ZERO
+                  var q = Vector3.ZERO
+                  for w in count:
+                      var m: Transform3D = mats[ids_b[i * count + w]]
+                      var weight = weights[i * count + w]
+                      p += (m * verts[i]) * weight
+                      if normals != null:
+                          q += (m.basis * normals[i]) * weight
+                  out_v.append(p)
+                  out_n.append(q.normalized())
+              return [out_v, out_n, Transform3D()]
 
           func nearest(p: Vector3):
               var key = Vector3i((p / 0.02).floor())
@@ -737,12 +789,14 @@ jobs:
                   best.hits.append([p - best.rest, 0.015])
               return cache[key]
 
-          func split(mi: MeshInstance3D, xf: Transform3D):
-              var turn = xf.basis.inverse().transposed()
+          func split(mi: MeshInstance3D, fit: Transform3D):
               for s in mi.mesh.get_surface_count():
                   var a = mi.mesh.surface_get_arrays(s)
-                  var verts = a[Mesh.ARRAY_VERTEX]
-                  var normals = a[Mesh.ARRAY_NORMAL]
+                  var data = posed(mi, a)
+                  var verts = data[0]
+                  var normals = data[1]
+                  var xf: Transform3D = fit * data[2]
+                  var turn = xf.basis.inverse().transposed()
                   var uvs = a[Mesh.ARRAY_TEX_UV]
                   var index = a[Mesh.ARRAY_INDEX]
                   if index == null or index.is_empty():
@@ -785,6 +839,37 @@ jobs:
           [node name="Main" type="Node3D"]
           script = ExtResource("1")
           EOF
+          cat > game/man.gd <<'EOF'
+          extends "res://model.gd"
+
+          func _init():
+              path = "res://man.glb"
+          EOF
+          cat > game/man.tscn <<'EOF'
+          [gd_scene load_steps=2 format=3]
+
+          [ext_resource type="Script" path="res://man.gd" id="1"]
+
+          [node name="Main" type="Node3D"]
+          script = ExtResource("1")
+          EOF
+          cat > game/woman.gd <<'EOF'
+          extends "res://model.gd"
+
+          func _init():
+              path = "res://woman.glb"
+          EOF
+          cat > game/woman.tscn <<'EOF'
+          [gd_scene load_steps=2 format=3]
+
+          [ext_resource type="Script" path="res://woman.gd" id="1"]
+
+          [node name="Main" type="Node3D"]
+          script = ExtResource("1")
+          EOF
+          BASE="https://raw.githubusercontent.com/mrdoob/three.js/r170/examples/models/gltf"
+          curl -fL --retry 3 -o game/man.glb "$BASE/Xbot.glb"
+          curl -fL --retry 3 -o game/woman.glb "$BASE/Michelle.glb"
           printf '\n[autoload]\nMenu="*res://menu.gd"\n' >> game/project.godot
           if [ -f model.glb ]; then cp model.glb game/model.glb; else echo "::warning::model.glb missing"; fi
 
