@@ -1,0 +1,342 @@
+name: Build Skeleton Slap (unsigned IPA)
+
+on:
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.3"
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      # ---------- PART 1: Godot engine + iOS templates ----------
+      - name: Install Godot
+        run: |
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          curl -fL -o godot.zip "$BASE/Godot_v${GODOT_VERSION}-stable_macos.universal.zip"
+          curl -fL -o templates.tpz "$BASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q godot.zip
+          TDIR="$HOME/Library/Application Support/Godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$TDIR"
+          unzip -q templates.tpz
+          mv templates/* "$TDIR/"
+          echo "GODOT=$PWD/Godot.app/Contents/MacOS/Godot" >> "$GITHUB_ENV"
+
+      # ---------- PART 2: project settings ----------
+      - name: Create project files
+        run: |
+          mkdir -p game build/ios
+          cat > game/project.godot <<'EOF'
+          config_version=5
+
+          [application]
+          config/name="Skeleton Slap"
+          run/main_scene="res://main.tscn"
+          config/features=PackedStringArray("4.3")
+          config/icon="res://icon.png"
+
+          [display]
+          window/size/viewport_width=720
+          window/size/viewport_height=1280
+          window/stretch/mode="canvas_items"
+          window/stretch/aspect="expand"
+          window/handheld/orientation=1
+
+          [input_devices]
+          pointing/emulate_mouse_from_touch=false
+          pointing/emulate_touch_from_mouse=true
+
+          [rendering]
+          renderer/rendering_method="gl_compatibility"
+          renderer/rendering_method.mobile="gl_compatibility"
+          textures/vram_compression/import_etc2_astc=true
+          anti_aliasing/quality/msaa_2d=2
+          EOF
+
+          cat > game/main.tscn <<'EOF'
+          [gd_scene load_steps=2 format=3]
+
+          [ext_resource type="Script" path="res://main.gd" id="1"]
+
+          [node name="Main" type="Node2D"]
+          script = ExtResource("1")
+          EOF
+
+          cat > game/export_presets.cfg <<'EOF'
+          [preset.0]
+          name="iOS"
+          platform="iOS"
+          runnable=true
+          export_filter="all_resources"
+          export_path="../build/ios/Skeleton.ipa"
+
+          [preset.0.options]
+          architectures/arm64=true
+          application/app_store_team_id="ABCDE12345"
+          application/bundle_identifier="com.demo.skeletonslap"
+          application/short_version="1.0"
+          application/version="1"
+          application/export_project_only=true
+          EOF
+
+          python3 - <<'EOF'
+          import zlib, struct
+          N = 1024
+          def px(x, y):
+              def inside(cx, cy, r): return (x-cx)**2 + (y-cy)**2 < r*r
+              if inside(390,470,75) or inside(634,470,75): return (20,24,40)
+              if inside(512,480,300) or (360<x<664 and 600<y<850): return (240,232,208)
+              return (20,24,40)
+          raw = b"".join(b"\0" + bytes(c for x in range(N) for c in px(x,y)) for y in range(N))
+          def chunk(t, d): return struct.pack(">I",len(d)) + t + d + struct.pack(">I",zlib.crc32(t+d))
+          open("game/icon.png","wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR",struct.pack(">IIBBBBB",N,N,8,2,0,0,0)) + chunk(b"IDAT",zlib.compress(raw)) + chunk(b"IEND",b""))
+          EOF
+
+      # ---------- PART 3: game code ----------
+      - name: Create game script
+        run: |
+          cat > game/main.gd <<'EOF'
+          extends Node2D
+
+          const BONE = Color(0.94, 0.91, 0.82)
+          const EDGE = Color(0.45, 0.40, 0.32)
+          const DARK = Color(0.07, 0.08, 0.12)
+
+          var parts = []
+          var ids = {}
+          var yaw = 0.0
+          var s = 1.0
+          var center = Vector2.ZERO
+          var btn_pos = Vector2.ZERO
+          var btn_finger = -1
+          var last_hit = {}
+          var fx = []
+          var label_text = "Tap or slap the skeleton!"
+          var sound: AudioStreamPlayer
+
+          func v(x, y, z = 0.0) -> Vector3:
+              return Vector3(x, y, z)
+
+          func add_part(n, parent, pivot, lines = [], balls = []):
+              ids[n] = parts.size()
+              parts.append({"name": n, "parent": ids.get(parent, -1), "pivot": pivot,
+                  "lines": lines, "balls": balls, "a": 0.0, "av": 0.0,
+                  "off": Vector2.ZERO, "voff": Vector2.ZERO, "xf": Transform2D()})
+
+          func build_body():
+              add_part("Hip", "", v(0, 0), [
+                  [v(-15, 15, -10), v(-70, -30), v(-60, 30), v(-20, 45, 15), v(0, 30, 20), v(20, 45, 15), v(60, 30), v(70, -30), v(15, 15, -10)]])
+              var spine = []
+              for i in 12:
+                  spine.append([v(0, -15 - i * 20, -35), v(0, -27 - i * 20, -35)])
+              add_part("Back / Spine", "Hip", v(0, -5), spine)
+              var ribs = [[v(0, -240, 35), v(0, -140, 40)],
+                  [v(-95, -265), v(-20, -250, 35), v(0, -250, 40), v(20, -250, 35), v(95, -265)]]
+              for i in 5:
+                  var y = -232 + i * 27
+                  var w = 68 + sin((i + 1) * 0.6) * 14
+                  for side in [-1, 1]:
+                      ribs.append([v(0, y - 8, -35), v(side * w * 0.8, y - 4, -25), v(side * w, y + 8), v(side * w * 0.65, y + 20, 30), v(0, y + 8, 40)])
+              add_part("Chest", "Back / Spine", v(0, -110), ribs)
+              add_part("Head", "Chest", v(0, -275), [[v(0, -262, -20), v(0, -300, -10)]],
+                  [[v(0, -375), 68.0, BONE], [v(0, -335, 20), 42.0, BONE],
+                   [v(-26, -370, 62), 19.0, DARK], [v(26, -370, 62), 19.0, DARK], [v(0, -340, 68), 8.0, DARK]])
+              add_part("Jaw", "Head", v(0, -335), [
+                  [v(-42, -325, 10), v(-32, -293, 45), v(0, -283, 55), v(32, -293, 45), v(42, -325, 10)],
+                  [v(-25, -310, 58), v(25, -310, 58)]])
+              for side in [-1, 1]:
+                  var t = "Left " if side < 0 else "Right "
+                  var x = float(side)
+                  add_part(t + "upper arm", "Chest", v(x * 105, -250), [[v(x * 105, -250), v(x * 135, -100)]])
+                  add_part(t + "elbow / forearm", t + "upper arm", v(x * 135, -100), [
+                      [v(x * 130, -95), v(x * 150, 40)], [v(x * 143, -95), v(x * 166, 38)]])
+                  var fingers = []
+                  for f in 4:
+                      var fx0 = x * (145 + f * 10)
+                      fingers.append([v(x * 158, 50), v(fx0, 75), v(fx0 + x * f * 2, 115 - abs(f - 1.5) * 8)])
+                  fingers.append([v(x * 150, 48), v(x * 130, 70), v(x * 126, 92)])
+                  add_part(t + "hand", t + "elbow / forearm", v(x * 158, 45), fingers)
+                  add_part(t + "thigh", "Hip", v(x * 48, 25), [[v(x * 48, 25), v(x * 58, 220)]])
+                  add_part(t + "knee / shin", t + "thigh", v(x * 58, 230), [
+                      [v(x * 55, 242), v(x * 60, 415)], [v(x * 70, 248), v(x * 73, 410)]],
+                      [[v(x * 58, 228, 22), 17.0, BONE]])
+                  var toes = []
+                  for f in 4:
+                      toes.append([v(x * 62, 425), v(x * (52 + f * 15), 458, 40)])
+                  add_part(t + "foot", t + "knee / shin", v(x * 62, 420), toes)
+
+          func _ready():
+              RenderingServer.set_default_clear_color(Color(0.10, 0.12, 0.22))
+              build_body()
+              sound = AudioStreamPlayer.new()
+              sound.stream = make_slap()
+              sound.max_polyphony = 4
+              add_child(sound)
+
+          func make_slap() -> AudioStreamWAV:
+              var rate = 22050
+              var count = int(rate * 0.12)
+              var data = PackedByteArray()
+              data.resize(count * 2)
+              for i in count:
+                  var env = exp(-float(i) / rate * 40.0)
+                  var n = randf_range(-1.0, 1.0) * 0.6 + sin(i * TAU * 140.0 / rate) * 0.4
+                  data.encode_s16(i * 2, int(n * env * 26000))
+              var w = AudioStreamWAV.new()
+              w.format = AudioStreamWAV.FORMAT_16_BITS
+              w.mix_rate = rate
+              w.data = data
+              return w
+
+          func flat(p: Vector3) -> Vector2:
+              return center + Vector2(p.x * cos(yaw) + p.z * sin(yaw), p.y) * s
+
+          func depth(p: Vector3) -> float:
+              return -p.x * sin(yaw) + p.z * cos(yaw)
+
+          func _process(delta):
+              var dt = min(delta, 0.033)
+              var size = get_viewport_rect().size
+              s = min(size.y / 1150.0, size.x / 440.0)
+              center = Vector2(size.x * 0.5, size.y * 0.5)
+              btn_pos = Vector2(size.x - 95, size.y - 120)
+              for p in parts:
+                  p.av += (-90.0 * p.a - 6.0 * p.av) * dt
+                  p.a = clamp(p.a + p.av * dt, -1.3, 1.3)
+                  p.voff += (-160.0 * p.off - 9.0 * p.voff) * dt
+                  p.off += p.voff * dt
+                  var pv = flat(p.pivot)
+                  var base = Transform2D() if p.parent < 0 else parts[p.parent].xf
+                  p.xf = base * Transform2D(0.0, pv + p.off * s) * Transform2D(p.a, Vector2.ZERO) * Transform2D(0.0, -pv)
+              for e in fx:
+                  e.t += dt
+              fx = fx.filter(func(e): return e.t < 0.3)
+              queue_redraw()
+
+          func find_hit(pos: Vector2) -> int:
+              var best = -1
+              var best_d = 38.0 * s
+              for i in parts.size():
+                  var p = parts[i]
+                  for line in p.lines:
+                      for j in line.size() - 1:
+                          var c = Geometry2D.get_closest_point_to_segment(pos, p.xf * flat(line[j]), p.xf * flat(line[j + 1]))
+                          if pos.distance_to(c) < best_d:
+                              best_d = pos.distance_to(c)
+                              best = i
+                  for b in p.balls:
+                      var d = max(0.0, pos.distance_to(p.xf * flat(b[0])) - b[1] * s)
+                      if d < best_d:
+                          best_d = d
+                          best = i
+              return best
+
+          func slap(i: int, pos: Vector2, swipe: Vector2 = Vector2.ZERO):
+              var p = parts[i]
+              var dir = Vector2(1.0 if pos.x < center.x else -1.0, -0.2)
+              if swipe.length() > 4.0:
+                  dir = swipe.normalized()
+              var r = pos - (p.xf * flat(p.pivot))
+              var turn = sign(r.cross(dir))
+              if turn == 0.0:
+                  turn = sign(dir.x)
+              p.av += turn * 7.0
+              p.voff += dir * 220.0
+              if p.parent >= 0:
+                  parts[p.parent].av += turn * 1.6
+                  parts[p.parent].voff += dir * 60.0
+              if p.name == "Head" or p.name == "Jaw":
+                  parts[ids["Jaw"]].voff += Vector2(0, 350)
+              label_text = p.name + "!"
+              fx.append({"pos": pos, "t": 0.0})
+              sound.pitch_scale = randf_range(0.85, 1.25)
+              sound.play()
+              Input.vibrate_handheld(40)
+
+          func _input(event):
+              if event is InputEventScreenTouch:
+                  if event.pressed:
+                      if event.position.distance_to(btn_pos) < 80:
+                          btn_finger = event.index
+                      else:
+                          var i = find_hit(event.position)
+                          last_hit[event.index] = i
+                          if i >= 0:
+                              slap(i, event.position)
+                  else:
+                      last_hit.erase(event.index)
+                      if event.index == btn_finger:
+                          btn_finger = -1
+              elif event is InputEventScreenDrag:
+                  if event.index == btn_finger:
+                      yaw = wrapf(yaw + event.relative.x * 0.015, -PI, PI)
+                  else:
+                      var i = find_hit(event.position)
+                      if i >= 0 and i != last_hit.get(event.index, -1):
+                          slap(i, event.position, event.relative)
+                      last_hit[event.index] = i
+
+          func _draw():
+              for p in parts:
+                  draw_set_transform_matrix(p.xf)
+                  for line in p.lines:
+                      var pts = PackedVector2Array()
+                      for q in line:
+                          pts.append(flat(q))
+                      var w = (17.0 if line.size() == 2 else 9.0) * s
+                      draw_polyline(pts, EDGE, w + 4 * s, true)
+                      draw_polyline(pts, BONE, w, true)
+                      for e in [pts[0], pts[pts.size() - 1]]:
+                          draw_circle(e, w * 0.65, BONE)
+                  for b in p.balls:
+                      if b[2] == DARK and depth(b[0]) < 15.0:
+                          continue
+                      if b[2] == BONE:
+                          draw_circle(flat(b[0]), (b[1] + 3) * s, EDGE)
+                      draw_circle(flat(b[0]), b[1] * s, b[2])
+              draw_set_transform_matrix(Transform2D())
+              for e in fx:
+                  for k in 8:
+                      var d = Vector2.from_angle(k * TAU / 8)
+                      draw_line(e.pos + d * (20 + e.t * 180), e.pos + d * (40 + e.t * 220), Color(1, 0.8, 0.2, 1 - e.t * 3), 6)
+              var font = ThemeDB.fallback_font
+              draw_string(font, Vector2(0, 90), label_text, HORIZONTAL_ALIGNMENT_CENTER, get_viewport_rect().size.x, 36, Color.WHITE)
+              draw_circle(btn_pos, 70, Color(1, 1, 1, 0.18))
+              draw_arc(btn_pos, 48, 0.4, TAU - 0.4, 32, Color.WHITE, 6, true)
+              draw_string(font, btn_pos + Vector2(-70, 10), "< SWIPE >", HORIZONTAL_ALIGNMENT_CENTER, 140, 22, Color.WHITE)
+          EOF
+
+      # ---------- PART 4: check and export ----------
+      - name: Check scripts
+        run: |
+          "$GODOT" --headless --path game --import
+          "$GODOT" --headless --path game --quit-after 60 2>&1 | tee run.log
+          if grep -E "SCRIPT ERROR|Parse Error" run.log; then exit 1; fi
+
+      - name: Export Xcode project
+        run: |
+          "$GODOT" --headless --path game --export-release "iOS" "$PWD/build/ios/Skeleton.ipa"
+          test -d build/ios/Skeleton.xcodeproj
+
+      # ---------- PART 5: unsigned IPA ----------
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project build/ios/Skeleton.xcodeproj -scheme Skeleton \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+
+      - name: Package IPA
+        run: |
+          APP=$(find build/dd/Build/Products -maxdepth 2 -name "*.app" | head -n 1)
+          test -n "$APP"
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry SkeletonSlap-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SkeletonSlap-unsigned-ipa
+          path: SkeletonSlap-unsigned.ipa
