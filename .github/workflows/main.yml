@@ -60,7 +60,7 @@ jobs:
           cat > game/main.tscn <<'EOF'
           [gd_scene load_steps=2 format=3]
 
-          [ext_resource type="Script" path="res://main.gd" id="1"]
+          [ext_resource type="Script" path="res://drama.gd" id="1"]
 
           [node name="Main" type="Node3D"]
           script = ExtResource("1")
@@ -96,6 +96,7 @@ jobs:
           open("game/icon.png","wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR",struct.pack(">IIBBBBB",N,N,8,2,0,0,0)) + chunk(b"IDAT",zlib.compress(raw)) + chunk(b"IEND",b""))
           EOF
 
+      # ---------- PART 3: game scripts and models ----------
       - name: Create game and get models
         run: |
           cat > game/main.gd <<'EOF'
@@ -798,6 +799,428 @@ jobs:
                               touch.used = true
                               touch_hit(at, event.relative, "slap")
           EOF
+
+          cat > game/drama.gd <<'EOF'
+          extends "res://main.gd"
+
+          const ANCHORS = {"cL": Vector3(0.045, 0.06, 0.09), "cR": Vector3(-0.045, 0.06, 0.09),
+              "oL": Vector3(0.085, 0.072, 0.065), "oR": Vector3(-0.085, 0.072, 0.065),
+              "uL": Vector3(0.045, 0.11, 0.09), "uR": Vector3(-0.045, 0.11, 0.09),
+              "eL": Vector3(0.032, 0.095, 0.1), "eR": Vector3(-0.032, 0.095, 0.1), "top": Vector3(0, 0.19, 0.02)}
+          const FOCUS = {"face": 1.0, "shy": 1.0, "cry": 0.75, "angry": 0.6, "head": 0.7, "pinch": 0.4}
+          const LINES = {"face": ["HOW DARE YOU?!", "Not my FACE!", "What was that for?!"], "head": ["I see stars...", "My head!"],
+              "belly": ["Oof... my lunch!", "Not the stomach!"], "chest": ["Whoa, easy!", "Can't... breathe!"],
+              "back": ["Ow, my back!", "Sneaky!"], "arm": ["Ouch ouch ouch!", "That stings!"], "leg": ["MY LEG!", "Ow ow ow!"],
+              "pinch": ["Eek! No pinching!", "Hey!!"], "fall": ["Tell my story...", "I'm done..."],
+              "angry": ["That's IT!", "You want a fight?!"], "cry": ["I'm calling my lawyer!", "So mean!"],
+              "shy": ["Oh... stop it, you.", "Um... did anyone see that?"]}
+          const SKIN = """
+          shader_type spatial;
+          render_mode cull_disabled;
+          uniform sampler2D albedo_tex : source_color, filter_linear_mipmap;
+          uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap;
+          uniform vec4 tint : source_color = vec4(1.0);
+          uniform bool is_hair = false;
+          uniform vec3 hit_pos;
+          uniform vec3 hit_dir;
+          uniform float hit_t = 9.0;
+          uniform float hit_amp = 0.0;
+          uniform vec3 mark_pos;
+          uniform vec3 mark_x;
+          uniform vec3 mark_y;
+          uniform float mark = 0.0;
+          uniform vec3 cheek_l;
+          uniform vec3 cheek_r;
+          uniform float blush = 0.0;
+          uniform vec3 head_top;
+          uniform vec3 front;
+          uniform vec3 sway;
+          varying vec3 wpos;
+
+          void vertex() {
+              wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+              float d = distance(wpos, hit_pos);
+              vec3 off = hit_dir * hit_amp * exp(-d * d / 0.005) * exp(-hit_t * 4.0) * cos(hit_t * 36.0 - d * 45.0);
+              if (is_hair) {
+                  off += sway * smoothstep(0.1, 0.3, distance(wpos, head_top)) * step(dot(wpos - head_top, front), 0.03);
+              }
+              VERTEX += inverse(mat3(MODEL_MATRIX)) * off;
+          }
+
+          void fragment() {
+              vec4 c = texture(albedo_tex, UV) * tint;
+              vec3 rel = wpos - mark_pos;
+              vec2 p = vec2(dot(rel, mark_x), dot(rel, mark_y));
+              float h = 1.0 - smoothstep(0.017, 0.023, length(p));
+              for (int i = 0; i < 4; i++) {
+                  vec2 a = vec2(0.012, -0.016 + float(i) * 0.011);
+                  vec2 ba = vec2(0.04, -0.008 + float(i) * 0.006);
+                  vec2 pa = p - a;
+                  float s = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+                  h = max(h, 1.0 - smoothstep(0.003, 0.006, length(pa - ba * s)));
+              }
+              h *= mark * step(length(rel), 0.09);
+              float cheeks = 1.0 - smoothstep(0.008, 0.035, min(distance(wpos, cheek_l), distance(wpos, cheek_r)));
+              float red = is_hair ? 0.0 : clamp(h * 0.65 + cheeks * blush * 0.5, 0.0, 0.8);
+              ALBEDO = mix(c.rgb, vec3(0.7, 0.05, 0.04), red);
+              NORMAL_MAP = texture(normal_tex, UV).rgb;
+              ROUGHNESS = 0.62;
+              SPECULAR = 0.35;
+              RIM = 0.2;
+              RIM_TINT = 0.7;
+              ALPHA = is_hair ? c.a : 1.0;
+              ALPHA_SCISSOR_THRESHOLD = 0.4;
+          }
+          """
+
+          var skins = []
+          var pts = {}
+          var shader: Shader
+          var anger = 0.0
+          var queued = ""
+          var spin = 0.0
+          var spin_t = 0.0
+          var mark = 0.0
+          var mark_side = "L"
+          var blush = 0.0
+          var dizzy = 0.0
+          var focus = 0.0
+          var hit_t = 9.0
+          var hit_amp = 0.0
+          var hit_dir = Vector3.ZERO
+          var wob = "Head"
+          var wob_local = Vector3.ZERO
+          var sway = Vector3.ZERO
+          var sway_v = Vector3.ZERO
+          var last_top = Vector3.ZERO
+          var bubble: Label
+          var bubble_t = 0.0
+          var tears = []
+          var stars = []
+          var burst: CPUParticles3D
+          var tts = ["", ""]
+
+          func _ready():
+              FACE.merge({"smile": "mouthsmile", "sneer": "nosesneer", "stretch": "mouthstretch", "tongue": "tongueout",
+                  "puff": "cheekpuff", "down": "eyelookdown", "inL": "eyelookinleft", "inR": "eyelookinright",
+                  "outL": "eyelookoutleft", "outR": "eyelookoutright"})
+              CLIPS.merge({"angry": [2.8, "GRRR!"], "cry": [3.6, "WAAH!"], "shy": [3.2, "^///^"]})
+              super()
+              bubble = Label.new()
+              bubble.add_theme_font_size_override("font_size", 36)
+              bubble.add_theme_color_override("font_color", Color.BLACK)
+              var box = StyleBoxFlat.new()
+              box.bg_color = Color.WHITE
+              box.set_corner_radius_all(26)
+              box.set_content_margin_all(18)
+              bubble.add_theme_stylebox_override("normal", box)
+              bubble.mouse_filter = Control.MOUSE_FILTER_IGNORE
+              bubble.visible = false
+              labels[0].get_parent().add_child(bubble)
+              for i in 2:
+                  tears.append(drops(Color(0.55, 0.8, 1.0), 14, 0.8))
+              burst = drops(Color(1.0, 0.85, 0.3), 30, 0.45)
+              burst.one_shot = true
+              burst.explosiveness = 1.0
+              burst.spread = 180.0
+              burst.initial_velocity_min = 0.5
+              burst.initial_velocity_max = 1.4
+              for i in 3:
+                  var star = Label3D.new()
+                  star.text = "★"
+                  star.font_size = 96
+                  star.pixel_size = 0.001
+                  star.modulate = Color(1.0, 0.85, 0.2)
+                  star.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+                  star.visible = false
+                  add_child(star)
+                  stars.append(star)
+              if DisplayServer.has_feature(DisplayServer.FEATURE_TEXT_TO_SPEECH):
+                  for v in DisplayServer.tts_get_voices():
+                      if v.language.begins_with("en"):
+                          for i in 2:
+                              if tts[i] == "" or v.name.contains(["Daniel", "Samantha"][i]):
+                                  tts[i] = v.id
+
+          func drops(color: Color, amount: int, life: float) -> CPUParticles3D:
+              var p = CPUParticles3D.new()
+              var ball = SphereMesh.new()
+              ball.radius = 0.006
+              ball.height = 0.017
+              var m = StandardMaterial3D.new()
+              m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+              m.albedo_color = color
+              ball.material = m
+              p.mesh = ball
+              p.amount = amount
+              p.lifetime = life
+              p.emitting = false
+              p.direction = Vector3(0, 0, 1)
+              p.spread = 20.0
+              p.initial_velocity_min = 0.1
+              p.initial_velocity_max = 0.3
+              p.gravity = Vector3(0, -1.6, 0)
+              add_child(p)
+              return p
+
+          func on_bone(n: String, local: Vector3) -> Vector3:
+              return skel.global_transform * (skel.get_bone_global_pose(bones[n].i) * local)
+
+          func load_model(index: int):
+              super(index)
+              skins = []
+              anger = 0.0
+              queued = ""
+              spin = 0.0
+              mark = 0.0
+              dizzy = 0.0
+              hit_amp = 0.0
+              wob = "Head"
+              if skel == null:
+                  return
+              var head_inverse = skel.get_bone_global_pose(bones["Head"].i).affine_inverse() * skel.global_transform.affine_inverse()
+              for key in ANCHORS:
+                  pts[key] = head_inverse * (pos("Head") + ANCHORS[key])
+              last_top = on_bone("Head", pts.top)
+              if shader == null:
+                  shader = Shader.new()
+                  shader.code = SKIN
+              for mi in body.find_children("*", "MeshInstance3D", true, false):
+                  for s in mi.mesh.get_surface_count():
+                      var old = mi.get_active_material(s)
+                      if not old is BaseMaterial3D:
+                          continue
+                      var m = ShaderMaterial.new()
+                      m.shader = shader
+                      m.set_shader_parameter("albedo_tex", old.albedo_texture)
+                      m.set_shader_parameter("normal_tex", old.normal_texture)
+                      m.set_shader_parameter("tint", old.albedo_color)
+                      m.set_shader_parameter("is_hair", old.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED)
+                      mi.set_surface_override_material(s, m)
+                      skins.append(m)
+
+          func say(type: String):
+              if not LINES.has(type):
+                  return
+              bubble.text = LINES[type].pick_random()
+              bubble.reset_size()
+              bubble_t = 1.9
+              if tts[current] != "":
+                  DisplayServer.tts_speak(bubble.text, tts[current], 80, 0.85 if current == 0 else 1.2, 1.2, 0, true)
+
+          func start(type: String):
+              act = {"type": type, "t": 0.0, "dir": 1.0, "s": "Left", "bone": "Head", "local": Vector3.ZERO, "behind": false}
+              pop.text = CLIPS[type][1]
+              pop.reset_size()
+              pop.modulate.a = 1.0
+              say(type)
+
+          func slap(hit: Dictionary, screen: Vector2, swipe: Vector2, kind: String):
+              if kind == "pinch" and (hit.bone.begins_with("Spine") or hit.bone == "Hips"):
+                  kind = "tap"
+              var before = act
+              super(hit, screen, swipe, kind)
+              if act.is_empty() or act == before:
+                  return
+              var type: String = act.type
+              anger = minf(anger + (1.0 if kind == "pinch" else 1.6), 10.0)
+              queued = "cry" if anger > 8.0 else ("angry" if anger > 3.0 else "")
+              if type == "fall":
+                  queued = "shy"
+                  dizzy = 4.4
+              say(type)
+              burst.position = hit.point
+              burst.restart()
+              hit_t = 0.0
+              hit_amp = 0.0
+              wob = act.bone
+              wob_local = act.local
+              hit_dir = cam.global_basis.x * act.dir
+              if type == "face":
+                  mark_side = "L" if -act.dir * rig.global_basis.x.x > 0 else "R"
+                  mark = 1.0
+                  wob = "Head"
+                  wob_local = pts["c" + mark_side]
+                  hit_amp = 0.035
+                  if kind == "slap":
+                      spin = act.dir
+                      spin_t = 0.0
+              elif type == "head":
+                  wob = "Head"
+                  wob_local = pts.top
+                  hit_dir = Vector3.DOWN
+                  hit_amp = 0.025
+                  dizzy = 2.5
+              elif type == "arm" or type == "leg":
+                  hit_amp = 0.02
+
+          func acting():
+              super()
+              var t: float = act.t
+              var dur: float = CLIPS[act.type][0]
+              var w = ease_io(t, 0.2, dur - 0.6, dur)
+              match act.type:
+                  "face":
+                      var reel = ease_io(t, 0.15, 0.9, 1.6)
+                      R.x += act.dir * 0.22 * reel
+                      add("Spine", 0.0, 0.0, -act.dir * 0.3 * reel)
+                      F.stretch = reel
+                      var glare = ease_io(t, 2.0, 2.8, 3.2)
+                      add("Spine1", 0.25 * glare)
+                      F.sneer = glare
+                      F.tears = 1.0 if anger > 5.0 else 0.0
+                  "head":
+                      F.inL = w
+                      F.inR = w
+                      add("Head", 0.0, 0.0, sin(t * 6.0) * 0.35 * w)
+                  "belly":
+                      crouch(0.7 * w)
+                      F.puff = ease_io(t, 0.0, 0.4, 0.9)
+                      F.tongue = ease_io(t, 0.3, 0.9, 1.5)
+                  "chest":
+                      R.z -= 0.2 * w
+                      F.stretch = w
+                  "back", "arm", "leg":
+                      F.stretch = w
+                      F.sneer = 0.7 * w
+                      F.tears = w if anger > 5.0 else 0.0
+                  "pinch":
+                      R.y += 0.2 * ease_io(t, 0.1, 0.15, 0.4)
+                      F.puff = ease_io(t, 0.6, 1.9, 2.5)
+                  "fall":
+                      F.tongue = ease_io(t, 1.0, 2.2, 2.8)
+                  "angry":
+                      add("Spine1", 0.25 * w)
+                      add("Head", 0.1 * w, sin(t * 11.0) * 0.12 * w)
+                      step_leg("Right", absf(sin(t * 8.0)) * w)
+                      reach.append(["Right", "jab", w])
+                      reach.append(["Left", "hip", w])
+                      F.angry = w
+                      F.sneer = w
+                      F.open = (0.35 + 0.3 * sin(t * 19.0)) * w
+                      F.blush = 0.8 * w
+                  "cry":
+                      crouch(1.3 * w)
+                      add("Spine", 0.3 * w)
+                      add("Head", 0.35 * w)
+                      add("Spine2", sin(t * 17.0) * 0.07 * w)
+                      both_hands("cover", w)
+                      F.blink = w
+                      F.frown = w
+                      F.worry = w
+                      F.stretch = 0.8 * w
+                      F.open = (0.4 + 0.3 * sin(t * 8.0)) * w
+                      F.tears = w
+                      F.blush = 0.6 * w
+                  "shy":
+                      add("Head", 0.25 * w, 0.45 * w, 0.2 * w)
+                      add("Spine2", 0.0, sin(t * 3.0) * 0.25 * w)
+                      both_hands("back", w)
+                      F.smile = w
+                      F.down = w
+                      F.blink = 0.25 * w
+                      F.blush = w
+
+          func apply_pose():
+              if act.is_empty():
+                  if touches.is_empty():
+                      if anger > 1.0:
+                          F.angry = anger / 10.0
+                          F.frown = anger / 12.0
+                          both_hands("hip", minf(anger / 4.0, 1.0))
+                  else:
+                      var guard = clampf((anger - 2.0) / 3.0, 0.0, 0.8)
+                      var x = touches.values()[0].pos.x / get_viewport().get_visible_rect().size.x * 2.0 - 1.0
+                      F.outL = maxf(x, 0.0)
+                      F.inR = maxf(x, 0.0)
+                      F.inL = maxf(-x, 0.0)
+                      F.outR = maxf(-x, 0.0)
+                      add("Spine2", -0.1)
+                      if guard > 0.0:
+                          both_hands("cover", guard)
+                          F.stretch = guard
+              super()
+
+          func point(key: String, side: String) -> Vector3:
+              var fwd = rig.global_basis.z
+              var out = rig.global_basis.x * (1.0 if side == "Left" else -1.0)
+              match key:
+                  "cover":
+                      return pos("Head") + fwd * 0.14 + Vector3.UP * 0.07 + out * 0.045
+                  "hip":
+                      return pos("Hips") + out * 0.2 + Vector3.UP * 0.06
+                  "back":
+                      return pos("Hips") - fwd * 0.15 + out * 0.03
+                  "jab":
+                      return pos(side + "Arm") + fwd * 0.55 + Vector3.UP * (0.05 + sin(act.get("t", 0.0) * 14.0) * 0.06)
+              return super(key, side)
+
+          func _process(delta):
+              if skel != null:
+                  for k in touches:
+                      var tc = touches[k]
+                      if not tc.used and tc.time > 0.3 and tc.pos.distance_to(tc.start) > 40.0:
+                          var h = find_hit(tc.pos)
+                          if not h.is_empty() and h.bone in ["Head", "Neck"] and act.get("type", "") != "fall":
+                              tc.used = true
+                              anger = 0.0
+                              queued = ""
+                              start("shy")
+              super(delta)
+              if skel == null:
+                  return
+              var dt = minf(delta, 0.033)
+              anger = maxf(anger - dt * 0.2, 0.0)
+              if act.is_empty() and queued != "":
+                  var next = queued
+                  queued = ""
+                  start(next)
+              if spin != 0.0:
+                  spin_t += dt
+                  rig.basis = Basis(Vector3.UP, spin * TAU * smoothstep(0.0, 0.9, spin_t)) * rig.basis
+                  if spin_t >= 0.9:
+                      spin = 0.0
+              var want = 0.0
+              if not act.is_empty() and act.t > 0.6:
+                  want = FOCUS.get(act.type, 0.0)
+              focus = move_toward(focus, want, dt * 2.2)
+              if focus > 0.0:
+                  var mix_in = smoothstep(0.0, 1.0, focus)
+                  var head = pos("Head") + Vector3.UP * 0.07
+                  cam.position = cam.position.lerp(head + Vector3(0, 0.03, 1.25), mix_in)
+                  cam.look_at(Vector3(0, 0.95, 0).lerp(head, mix_in))
+              hit_t += dt
+              mark = move_toward(mark, 0.0, dt * 0.08)
+              blush = move_toward(blush, maxf(F.get("blush", 0.0), anger * 0.05), dt * 2.0)
+              var top = on_bone("Head", pts.top)
+              sway_v += (-90.0 * sway - 7.0 * sway_v) * dt
+              sway = (sway + sway_v * dt - (top - last_top) * 0.6).limit_length(0.07)
+              last_top = top
+              var cheek = on_bone("Head", pts["c" + mark_side])
+              var u = {"hit_pos": on_bone(wob, wob_local), "hit_dir": hit_dir, "hit_t": hit_t, "hit_amp": hit_amp,
+                  "mark_pos": cheek, "mark_x": (on_bone("Head", pts["o" + mark_side]) - cheek).normalized(),
+                  "mark_y": (on_bone("Head", pts["u" + mark_side]) - cheek).normalized(), "mark": mark,
+                  "cheek_l": on_bone("Head", pts.cL), "cheek_r": on_bone("Head", pts.cR), "blush": blush,
+                  "head_top": top, "front": rig.global_basis.z.normalized(), "sway": sway}
+              for m in skins:
+                  for key in u:
+                      m.set_shader_parameter(key, u[key])
+              for i in 2:
+                  tears[i].emitting = F.get("tears", 0.0) > 0.3
+                  tears[i].position = on_bone("Head", pts[["eL", "eR"][i]])
+              dizzy = maxf(dizzy - dt, 0.0)
+              for i in 3:
+                  var a = time * 5.0 + i * TAU / 3.0
+                  stars[i].visible = dizzy > 0.0
+                  stars[i].position = top + Vector3(cos(a) * 0.17, 0.07, sin(a) * 0.17)
+              bubble_t -= dt
+              bubble.visible = bubble_t > 0.0
+              var size = get_viewport().get_visible_rect().size
+              var above = cam.unproject_position(top + Vector3.UP * 0.1)
+              bubble.position = Vector2(clampf(above.x - bubble.size.x / 2, 10.0, maxf(10.0, size.x - bubble.size.x - 10.0)),
+                  maxf(above.y - bubble.size.y, 250.0))
+          EOF
+
           git clone --depth 1 --filter=blob:none --no-checkout https://github.com/microsoft/Microsoft-Rocketbox rb
           git -C rb sparse-checkout set --no-cone '**/Male_Adult_01/**' '**/Female_Adult_01/**'
           git -C rb checkout
